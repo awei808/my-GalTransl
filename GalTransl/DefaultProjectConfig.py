@@ -27,12 +27,15 @@ backendSpecific:
     reasoning_effort: "" # 思考强度[low/medium/high/max]，留空不发送（ds/Anthropic 支持 max，OpenAI 不支持）
     extra_body: "" # 高级参数JSON，透传到请求体（可覆盖上述映射），如 {"thinking_budget": 4096}
     apiTimeout: 300 # 请求超时时间，单位秒
-    apiErrorWait: auto # 发生API Error时的等待时间，包括频率限制。auto将自动适应[auto/0-120]。所有重试会在退避时长基础上额外+1秒
+    apiErrorWait: auto # 发生API Error时的等待时间（秒），包括频率限制。auto=指数退避（2^n 秒随机抖动，封顶256s，持续429时限流熔断兜底）；数字=固定等待秒数（持续429时无封顶增长，依赖限流熔断兜底）。所有重试会在退避时长基础上额外+1秒 [auto/0-120]
     maxApiRetries: 6 # 单次LLM调用的最大尝试次数（429限流不计入，仅退避重试），耗尽后本批失败交由上层兜底。[1-100]
     apiMinIntervalSec: 0.5 # 两次API请求最小间隔(秒)，用于节流。0表示不限制。[0-60]
     apiWallTimeout: 900 # 单请求总超时(秒)：请求发出后超过该时长仍未收到完整回复，主动断开连接重试（覆盖等待响应与流式接收全过程）；流式下 apiTimeout 只约束相邻回复分片的间隔。0表示不限制。[0-86400]
     apiBreakerThreshold: 0 # 熔断阈值：连续N次服务端错误(5xx/断连)后全局暂停请求，任意一次成功即清零。0关闭熔断（默认关闭，需限流保护时显式设置）。[0-1000]
     apiBreakerCooldownSec: 30 # 熔断基础冷却秒数，连续触发按 1/2/4/8 倍阶梯增长；0 表示不冷却（等价关闭）。[0-3600]
+    apiRateLimitBreakerThreshold: 20 # 持续限流熔断阈值：连续N次429（无成功穿插）后全局暂停请求，任意成功或非429结果即清零；429不消耗重试预算也不计入错误率，关闭后持续限流无终止路径（任务可能无限空转）。0关闭。[0-10000]
+    apiRateLimitBreakerCooldownSec: 120 # 持续限流熔断基础冷却秒数，连续触发按 1/2/4/8 倍阶梯增长；0 表示不冷却（闸门不生效），但仍按 maxTrips 计次终止。[0-3600]
+    apiRateLimitBreakerMaxTrips: 3 # 持续限流熔断终止轮次：经过N轮冷却后仍持续429则明确报错终止任务，避免无限空转；0表示只冷却不终止。[0-100]
 
 # 插件，插件列表可在启动程序后选择show-plugs查看，或在plugins目录内查看
 plugin:
@@ -78,7 +81,7 @@ common:
   gpt.enhance_jailbreak: False # 是否启用“抗拒答”增强提示，降低模型拒答概率。[True/False]
   gpt.change_prompt: "no" # Prompt修改模式：no不改；AdditionalPrompt追加；OverwritePrompt覆盖默认提示词。[no/AdditionalPrompt/OverwritePrompt]
   gpt.prompt_content: "翻译结果使用文言文" # Prompt自定义内容；仅在change_prompt为AdditionalPrompt/OverwritePrompt时生效。
-  gpt.afterTranslation: # AI初步（批量）处理（完整流水线翻译完成后追加的后处理，阶段 8）：有序数组，元素顺序即执行顺序；空数组不追加。默认：fix统一问题修复（残留日文/换行位置异常/多加换行/频繁换行[测试中，可能误检]/单句过长，types 需在 problemAnalyze.problemList 中启用才会被检测出）→semcheck语义差异检测→tonecheck词语色彩一致性检查。可用项：improve改进轮（修正翻译风格）；brfix换行修复；jpfix残留日文修复；banfix禁用词修复（以上为基本问题处理）；semcheck语义差异检测（AI判定疑似错译/漏译/串行，写入suspected_error并标记"疑似错误"问题）；semcheckagain命中句二次复核（对semcheck标记句逐句确认/撤销误报，复核时将第一轮具体原因注入输入行 problem 键供 AI 针对性核实，需先跑过semcheck）；tonecheck词语色彩一致性检查（标记色彩明显偏离的句子，写入tone_issue并标记"词语色彩不一致"问题，不改译文；色彩基准优先取批次区间的用词色彩标注，无批次元数据或该批无标注时回退为对照原文语气，不再要求先跑批次划分）；tonecheckagain色彩命中句二次复核（对tonecheck标记句逐句确认/撤销误报，复核时将第一轮具体原因注入输入行 problem 键供 AI 针对性核实，需先跑过tonecheck）；verbosecheck节奏冗长检测（标记信息量未增加却被同源二译/无源增补/跨行重复撑大的句子，写入verbose_issue并标记"节奏冗长"问题，不改译文；默认不启用，需要时在此追加）；verbosecheckagain冗长命中句二次复核（对verbosecheck标记句逐句确认/撤销误报，复核时将第一轮具体原因注入输入行 problem 键供 AI 针对性核实，需先跑过verbosecheck）；fluencycheck中文通顺检测（规则初筛命中后送AI判定，标记不符合现代汉语自然表达的句子，写入fluency_issue并标记"中文不顺"问题，不改译文；默认不启用，需要时在此追加）；fluencycheckagain通顺命中句二次复核（对fluencycheck标记句逐句确认/撤销误报，复核时将第一轮具体原因注入输入行 problem 键供 AI 针对性核实，需先跑过fluencycheck）；fix统一问题修复（对象条目 {fix:{types:[...], injectProblem:true}}，types 为问题类型名数组，输入模式由所选类型自动推导：单句过长/换行位置异常/频繁换行 仅发译文，其余类型需对照原文则发译文+原文）。旧字符串格式（none/improve+brfix）仍兼容读取。[improve/brfix/jpfix/banfix/semcheck/semcheckagain/tonecheck/tonecheckagain/verbosecheck/verbosecheckagain/fluencycheck/fluencycheckagain/fix]
+  gpt.afterTranslation: # AI初步（批量）处理（完整流水线翻译完成后追加的后处理，阶段 8）：有序数组，元素顺序即执行顺序；空数组不追加。默认：fix统一问题修复（残留日文/换行位置异常/多加换行/频繁换行[测试中，可能误检]/单句过长，types 需在 problemAnalyze.problemList 中启用才会被检测出）→semcheck语义差异检测→tonecheck词语色彩一致性检查。可用项：improve改进轮（修复错译/漏译/明显不通顺，并润色风格）；brfix换行修复；jpfix残留日文修复；banfix禁用词修复（以上为基本问题处理）；semcheck语义差异检测（AI判定疑似错译/漏译/串行，写入suspected_error并标记"疑似错误"问题）；semcheckagain命中句二次复核（对semcheck标记句逐句确认/撤销误报，复核时将第一轮具体原因注入输入行 problem 键供 AI 针对性核实，需先跑过semcheck）；tonecheck词语色彩一致性检查（标记色彩明显偏离的句子，写入tone_issue并标记"词语色彩不一致"问题，不改译文；色彩基准优先取批次区间的用词色彩标注，无批次元数据或该批无标注时回退为对照原文语气，不再要求先跑批次划分）；tonecheckagain色彩命中句二次复核（对tonecheck标记句逐句确认/撤销误报，复核时将第一轮具体原因注入输入行 problem 键供 AI 针对性核实，需先跑过tonecheck）；verbosecheck节奏冗长检测（标记信息量未增加却被同源二译/无源增补/跨行重复撑大的句子，写入verbose_issue并标记"节奏冗长"问题，不改译文；默认不启用，需要时在此追加）；verbosecheckagain冗长命中句二次复核（对verbosecheck标记句逐句确认/撤销误报，复核时将第一轮具体原因注入输入行 problem 键供 AI 针对性核实，需先跑过verbosecheck）；fluencycheck中文通顺检测（规则初筛命中后送AI判定，标记不符合现代汉语自然表达的句子，写入fluency_issue并标记"中文不顺"问题，不改译文；默认不启用，需要时在此追加）；fluencycheckagain通顺命中句二次复核（对fluencycheck标记句逐句确认/撤销误报，复核时将第一轮具体原因注入输入行 problem 键供 AI 针对性核实，需先跑过fluencycheck）；fix统一问题修复（对象条目 {fix:{types:[...], injectProblem:true}}，types 为问题类型名数组，输入模式由所选类型自动推导：单句过长/换行位置异常/频繁换行 仅发译文，其余类型需对照原文则发译文+原文）。旧字符串格式（none/improve+brfix）仍兼容读取。[improve/brfix/jpfix/banfix/semcheck/semcheckagain/tonecheck/tonecheckagain/verbosecheck/verbosecheckagain/fluencycheck/fluencycheckagain/fix]
     - fix:
         types: # 统一问题修复的问题类型白名单（需在 problemAnalyze.problemList 中启用才会被检测出）
           - 残留日文

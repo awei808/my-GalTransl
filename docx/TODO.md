@@ -36,6 +36,17 @@
   - 要点：`dict(...)` 是浅拷贝，list 字段与全局默认同一对象；走 `_normalize_settings` 的分支（:78）则经 `list(seen)` 新建，两条路径口径不一致。
   - 影响：当前无调用方原地修改，无现实风险；将来任一处 `append` 会污染进程内全局默认值。
   - 修复方向（未实施）：三处统一深拷贝，或抽一个 `_default_settings_copy()` 共用。
+- **任务时间戳以 UTC 原样透出，MCP 层未转换为本地时区（前端已正确转换，仅 MCP 消费方受影响）**
+  - 位置：源头 `GalTransl/server_runtime.py:28-29` `_utcnow_text()`（`datetime.utcnow().isoformat()+"Z"`），用于 job 的 started_at/finished_at/updated_at 与 fix_report 的 started_at/finished_at；MCP 侧 `GalTransl/mcp_tools.py:1519-1520`（get_fix_report）及 job_status 字段原样透传该 UTC 字符串。
+  - 要点：存储口径自洽（UTC+Z）；前端 `FixReportPanel.tsx:31 formatTime`（new Date→toLocaleTimeString）与 `homeUtils.ts:49`（Date.parse）均已正确转本地时间；但 MCP 工具输出未转换、也未标注 UTC，agent 与脚本消费时会把 14:16Z 误读为本地时间。
+  - 影响：UTC+8 环境下经 MCP 读到的任务起止/更新时间比实际早 8 小时（实测 2026-11-14 任务本地 22:16 完成，MCP 报 14:16），影响 `get_job_status` 与 `get_fix_report` 的时间字段。
+  - 修复方向（未实施）：MCP 输出层把带 Z 的 ISO 串转本地时区后再输出（或同时附本地格式化字段与 UTC 标注），后端存储保持 UTC 不动；注意 `mcp_tools.py:718 _finished_within_seconds` 的相对时间计算按 +00:00 解析是正确口径，改展示时勿双重换算。
+- **修复/改进轮对模型输出的 id 无对应性校验（哈希锚点未验证，备选译文可串行）**
+  - 位置：`GalTransl/Backend/BaseFixRound.py:419-441` `_parse_fix_response`（`id_map.get(line_id)` 命中即采纳；`:244` 处 `_build_input_jsonlines` 返回的 `sig_list` 全文件零使用）；锚点约定见 `GalTransl/Backend/Prompts.py` 的 `FORGAL_JSON_IMPROVE_PROMPT`（要求模型「直接复制输入行的哈希锚点」）
+  - 要点：解析端只读 `{"id":N,"better":...}` 的 `id`，输入/输出行的哈希锚点被 `line.split("|",1)[1]` 丢弃且从不校验；现有守卫仅拦「与本文原文相同 / 与当前译文相同 / 新增日文 / 占位符」，无 better↔本条原文的对应性校验，模型把相邻句改写挂错 id 时全部放行。实测：魔王的地下要塞2 项目 サファイア＿16 的 581/585/586/602 备选内容为相邻句（581←582 句意复写、585/586/602 错位）。
+  - 影响范围：`BaseFixRound` 是 improve/brfix/jpfix/banfix/fix 五个修复改进后端的共用基类，`_parse_fix_response` 一处即全部生效——**修复时应改在基类，范围覆盖全部修复改进后端**；错位条目需人工审查排除（本项目该 4 条已在备选审查中排除、未换入）。
+  - 关联问题（同源、修基类时可一并评估）：① 被取消任务遗留的孤儿 alt——取消任务的修复报告不持久化，无法对账，建议支持清理或按报告对账标记（实测グラス＿05 idx47 的 alt 为「位置异常：第N行」类元文字、グリエッタ＿12 alt174/176 含未翻译日文残留）；② 回显等价比较对「模型照抄当前译文但重排换行」仍漏判（`utils.py canonicalize_newlines` 不折字面 `\n` 属刻意取舍），产生大量仅重排换行的 alt。
+  - 修复方向（未实施）：① 解析端校验锚点↔id 配对（`sig_list` 现成，零误拦）；② 「better 与相邻条目当前译文高度相似→跳过并告警」的串行守卫（相似度阈值可配）；③ 孤儿 alt 清理/对账；④ 评估回显重排换行口径是否收紧。
 
 # 存在且上线前必须修复的bug/值得优化项
 

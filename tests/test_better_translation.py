@@ -342,6 +342,9 @@ class ImproveIllegalBetterTests(unittest.TestCase):
         self.assertIn("输出合法性", FORGAL_JSON_IMPROVE_PROMPT)
         self.assertIn("日文假名", FORGAL_JSON_IMPROVE_PROMPT)
         self.assertIn("日文假名", FORIMPROVE_SYSTEM)
+        self.assertIn("允许且应当大幅改写", FORGAL_JSON_IMPROVE_PROMPT)
+        self.assertIn("不会直接覆盖主译文", FORGAL_JSON_IMPROVE_PROMPT)
+        self.assertIn("必须修复", FORIMPROVE_SYSTEM)
 
 
 class BatchTranslateImproveTests(unittest.IsolatedAsyncioTestCase):

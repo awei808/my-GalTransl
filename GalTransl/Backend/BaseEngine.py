@@ -141,6 +141,61 @@ def _get_breaker(domain: str) -> _CircuitBreakerState:
         return state
 
 
+class _RateLimitBreakerState:
+    """单个 endpoint 的持续限流（429）熔断状态（进程级共享）。
+
+    429 不消耗尝试预算、不计入错误率配额、也不触发服务端熔断，持续限流
+    原本没有任何终止路径（任务会以退避节奏无限空转且完全静默）。本状态
+    只累计「纯 429 连击」：任一成功或非 429 结果都打断连击（其他失败由
+    服务端熔断/错误率配额接管）；冷却期内旧在途请求的 429 不递增，避免
+    冷却被自己的余波续期。last_trip_ts 用于跨任务残留防护：距上次触发超
+    过清零窗口（见 _rate_limit_trip_reset_sec）时 trip_count 归零重新宽限。
+    last_warn_ts 用于 60s 节流告警。
+    """
+
+    __slots__ = (
+        "lock",
+        "consecutive_429",
+        "open_until_ts",
+        "trip_count",
+        "last_trip_ts",
+        "notified_until",
+        "last_warn_ts",
+    )
+
+    def __init__(self) -> None:
+        self.lock = Lock()
+        self.consecutive_429 = 0
+        self.open_until_ts = 0.0
+        self.trip_count = 0
+        self.last_trip_ts = 0.0
+        # 同一段冷却只提示一次，避免多 worker 各打一条 WARNING
+        self.notified_until = 0.0
+        # 429 节流告警：同域 60s 最多一条 WARNING
+        self.last_warn_ts = 0.0
+
+
+# endpoint(domain) -> 持续限流熔断状态。按服务端聚合：同域多 key 共用一个。
+_RATE_LIMIT_BREAKERS: Dict[str, _RateLimitBreakerState] = {}
+_RATE_LIMIT_BREAKERS_LOCK = Lock()
+
+# 距上次触发超过该时长则重置触发轮次：进程级状态会跨任务残留（服务端模式同进程
+# 先后跑多个任务），避免新任务失去宽限轮次而「首次触发即被终止」。
+# 下限 6h：必须显著大于默认配置下相邻两次触发的自然间隔（满阶梯冷却 8×base +
+# 重新凑满阈值的退避时间，阈值×单次退避上限 257s），否则阶梯升级与终止机制失效。
+_RATE_LIMIT_TRIP_RESET_SEC = 21600.0
+
+
+def _get_rate_limit_breaker(domain: str) -> _RateLimitBreakerState:
+    """取（必要时创建）指定 endpoint 的持续限流熔断状态。"""
+    with _RATE_LIMIT_BREAKERS_LOCK:
+        state = _RATE_LIMIT_BREAKERS.get(domain)
+        if state is None:
+            state = _RateLimitBreakerState()
+            _RATE_LIMIT_BREAKERS[domain] = state
+        return state
+
+
 def _infer_provider(model_name: str) -> str:
     """按模型名自动推断服务商，用于 thinking 参数路由。"""
     n = (model_name or "").lower()
@@ -506,6 +561,9 @@ class BaseEngine:
             ("apiWallTimeout", backend_cfg.get("apiWallTimeout", 900), self.api_wall_timeout),
             ("apiBreakerThreshold", backend_cfg.get("apiBreakerThreshold", 0), self.api_breaker_threshold),
             ("apiBreakerCooldownSec", backend_cfg.get("apiBreakerCooldownSec", 30), self.api_breaker_cooldown_sec),
+            ("apiRateLimitBreakerThreshold", backend_cfg.get("apiRateLimitBreakerThreshold", 20), self.api_rate_limit_breaker_threshold),
+            ("apiRateLimitBreakerCooldownSec", backend_cfg.get("apiRateLimitBreakerCooldownSec", 120), self.api_rate_limit_breaker_cooldown_sec),
+            ("apiRateLimitBreakerMaxTrips", backend_cfg.get("apiRateLimitBreakerMaxTrips", 3), self.api_rate_limit_breaker_max_trips),
         )
         for key, raw, effective in entries:
             try:
@@ -615,6 +673,21 @@ class BaseEngine:
         self.api_breaker_cooldown_sec = self._coerce_bounded(
             backend_cfg.get("apiBreakerCooldownSec", 30), 30, 0, 3600
         )
+        # 持续限流熔断：连续 429（无成功穿插）达阈值后全局冷却，冷却数轮仍持续则终止任务。
+        # 429 在现有机制下是「无终止路径」的：maxApiRetries 不计入、错误率配额排除、
+        # 服务端熔断不认，上游持续 429 时任务会无限空转且完全静默。
+        # 阈值默认 20（默认开启，20 次纯 429 已排除突发限流的误伤）；threshold=0 关闭，
+        # maxTrips=0 表示只冷却不终止。cooldown=0 表示不冷却（闸门不生效），但仍按
+        # maxTrips 计次终止；触发轮次距上次触发超 30 分钟自动清零（跨任务残留防护）。
+        self.api_rate_limit_breaker_threshold = self._coerce_bounded_int(
+            backend_cfg.get("apiRateLimitBreakerThreshold", 20), 20, 0, 10000
+        )
+        self.api_rate_limit_breaker_cooldown_sec = self._coerce_bounded(
+            backend_cfg.get("apiRateLimitBreakerCooldownSec", 120), 120, 0, 3600
+        )
+        self.api_rate_limit_breaker_max_trips = self._coerce_bounded_int(
+            backend_cfg.get("apiRateLimitBreakerMaxTrips", 3), 3, 0, 100
+        )
         self._warn_if_guard_clamped(backend_cfg)
         self._request_count = 0
         # 实例级节流状态仅作无 (endpoint, token) 键时的兜底；常规路径用进程级共享状态
@@ -674,6 +747,12 @@ class BaseEngine:
             + (
                 f"/{self.api_breaker_cooldown_sec:g}s"
                 if self.api_breaker_threshold > 0
+                else ""
+            )
+            + f" 限流熔断={self.api_rate_limit_breaker_threshold if self.api_rate_limit_breaker_threshold > 0 else '关闭'}"
+            + (
+                f"/{self.api_rate_limit_breaker_cooldown_sec:g}s×{self.api_rate_limit_breaker_max_trips or '∞'}"
+                if self.api_rate_limit_breaker_threshold > 0
                 else ""
             )
         )
@@ -1307,6 +1386,111 @@ class BaseEngine:
                 f"暂停 {cooldown:g}s（第 {trip} 次触发）"
             )
 
+    async def _wait_rate_limit_breaker_slot(self, domain: str) -> None:
+        """持续限流冷却期内暂停发起请求（可被 stop_event 打断）。"""
+        if getattr(self, "api_rate_limit_breaker_threshold", 0) <= 0:
+            return
+        state = _get_rate_limit_breaker(domain)
+        with state.lock:
+            remain = state.open_until_ts - time.monotonic()
+            should_notify = state.open_until_ts > state.notified_until
+            if should_notify:
+                state.notified_until = state.open_until_ts
+        if remain <= 0:
+            return
+        if should_notify:
+            LOGGER.warning(f"[限流熔断] {domain} 持续 429 冷却中，等待 {remain:.1f}s 后恢复请求")
+        else:
+            LOGGER.debug(f"[限流熔断] {domain} 冷却中，剩余 {remain:.1f}s")
+        await self._interruptible_sleep(remain)
+
+    def _rate_limit_trip_reset_sec(self) -> float:
+        """触发轮次的清零窗口：max(固定下限, 本配置下的最坏触发间隔)。
+
+        最坏间隔 ≈ 满阶梯冷却(8×base) + 冷却后重新凑满阈值的退避时间
+        （阈值×单次退避上限 2^8+1=257s）。窗口取小会让相邻触发的自然间隔
+        覆盖它，阶梯升级与 maxTrips 终止在低并发场景失效。
+        """
+        threshold = getattr(self, "api_rate_limit_breaker_threshold", 0)
+        cooldown = getattr(self, "api_rate_limit_breaker_cooldown_sec", 0)
+        worst_gap = 9.0 * cooldown + max(threshold, 1) * 257.0
+        return max(_RATE_LIMIT_TRIP_RESET_SEC, worst_gap)
+
+    def _record_rate_limit_result(
+        self, domain: str, outcome: str
+    ) -> Optional[tuple[int, float]]:
+        """登记持续限流熔断结果。
+
+        outcome: "success"（成功）/ "rate_limited"（429）/ "other"（其他失败结果）。
+        success 与 other 均打断纯 429 连击（success 另重置 trip_count）；连续 429
+        达阈值则触发冷却（基础值按 1/2/4/8 倍阶梯翻倍），返回 (累计触发次数, 冷却秒数)，
+        未触发返回 None。冷却期内旧在途请求的 429 不递增，避免冷却被余波续期。
+        """
+        threshold = getattr(self, "api_rate_limit_breaker_threshold", 0)
+        if threshold <= 0:
+            return None
+        cooldown = 0.0
+        trip: Optional[tuple[int, float]] = None
+        state = _get_rate_limit_breaker(domain)
+        with state.lock:
+            if outcome != "rate_limited":
+                state.consecutive_429 = 0
+                if outcome == "success":
+                    state.trip_count = 0
+                return trip
+            if state.open_until_ts > time.monotonic():
+                # 冷却期内仍在途的旧请求会陆续报 429，不让它们把阶梯继续推高
+                return trip
+            state.consecutive_429 += 1
+            if state.consecutive_429 < threshold:
+                return trip
+            now = time.monotonic()
+            if now - state.last_trip_ts > self._rate_limit_trip_reset_sec():
+                # 距上次触发较久（如服务端模式的新任务启动）：重新给足宽限轮次
+                state.trip_count = 0
+            state.last_trip_ts = now
+            base = getattr(self, "api_rate_limit_breaker_cooldown_sec", 0)
+            if base > 0:
+                cooldown = base * min(2 ** min(state.trip_count, 3), 8)
+                state.open_until_ts = now + cooldown
+            state.trip_count += 1
+            state.consecutive_429 = 0
+            trip = (state.trip_count, cooldown)
+        if cooldown > 0:
+            LOGGER.warning(
+                f"[限流熔断] {domain} 连续 {threshold} 次 429 限流，"
+                f"暂停 {cooldown:g}s（第 {trip[0]} 次触发）"
+            )
+        return trip
+
+    def _warn_rate_limit_throttled(
+        self, domain: str, sleep_time: float, retry_after: float
+    ) -> str:
+        """429 节流告警：同域 60s 最多一条 WARNING——持续限流不再完全静默。
+
+        返回告警文案（本次真的告警时），供运行态错误上报复用；被节流时返回空串。
+        """
+        state = _get_rate_limit_breaker(domain)
+        now = time.monotonic()
+        with state.lock:
+            if now - state.last_warn_ts < 60.0:
+                return ""
+            state.last_warn_ts = now
+        threshold = getattr(self, "api_rate_limit_breaker_threshold", 0)
+        _ra = f"，遵循 Retry-After={retry_after:g}s" if retry_after > 0 else ""
+        if threshold > 0:
+            with state.lock:
+                # 恰好越过阈值的轮次计数已被清零，此时显示阈值本身
+                consecutive = state.consecutive_429 or threshold
+            message = (
+                f"[429 限流] {domain} 连续限流 {consecutive} 次"
+                f"（冷却阈值 {threshold}），{sleep_time:g}s 后重试{_ra}"
+            )
+        else:
+            message = f"[429 限流] {domain} 退避 {sleep_time:g}s 后重试（限流熔断已关闭）{_ra}"
+        LOGGER.warning(message)
+        return message
+
     # 错误率统计的最小样本量：样本过小（如仅 1~2 次请求）时错误率无统计意义，
     # 偶发网络抖动会导致早期误杀整个任务，故低于门槛时不判断。
     MIN_ERROR_RATE_SAMPLES = 20
@@ -1441,11 +1625,12 @@ class BaseEngine:
                         prompt_preview=_prompt_snip,
                     )
 
-                # 后端级调用限制：预检配额 → 熔断 → RPM → 节流 → 计数并判定。
+                # 后端级调用限制：预检配额 → 熔断 → 限流熔断 → RPM → 节流 → 计数并判定。
                 # 预检放在熔断/节流之前：配额已满时不必等熔断冷却或节流就终止。
                 self._peek_request_count_quota()
                 # 熔断优先于节流：上游已不可用时先整体冷静，不占发起时隙
                 await self._wait_breaker_slot(token.domain)
+                await self._wait_rate_limit_breaker_slot(token.domain)
                 await self._wait_for_global_rpm_slot()
 
                 await self._throttle_request_rate((token.domain, token.token))
@@ -1666,6 +1851,7 @@ class BaseEngine:
                 if failure_counts is not None:
                     failure_counts.pop(client, None)
                 self._record_breaker_result(token.domain, True)
+                self._record_rate_limit_result(token.domain, "success")
                 return result, token
             except Exception as e:
                 # 配额终止信号（次数/错误率超限）直接穿透，避免被当作失败重复记账。
@@ -1688,6 +1874,28 @@ class BaseEngine:
                         pass
                     raise
                 is_rate_limited = isinstance(e, RateLimitError)
+                # 持续限流熔断记账：任一非 429 结果都会打断「纯 429 连击」
+                if is_rate_limited:
+                    rl_trip = self._record_rate_limit_result(token.domain, "rate_limited")
+                else:
+                    self._record_rate_limit_result(token.domain, "other")
+                # 限流响应的 Retry-After：只认数值秒格式（HTTP-date 等无法解析的格式回退
+                # 本地退避），服务端明确给出的恢复时间优先于本地猜测
+                retry_after = 0.0
+                if is_rate_limited:
+                    _rl_response = getattr(e, "response", None)
+                    _rl_raw = None
+                    try:
+                        _rl_headers = getattr(_rl_response, "headers", None)
+                        if _rl_headers is not None:
+                            _rl_raw = _rl_headers.get("retry-after")
+                    except Exception:
+                        _rl_raw = None
+                    if _rl_raw:
+                        try:
+                            retry_after = min(max(float(_rl_raw), 0.0), 3600.0)
+                        except (TypeError, ValueError):
+                            retry_after = 0.0
                 # 熔断计数：只认服务端不可用（5xx/连接中断/墙钟超时），429 不计
                 if BaseEngine._is_server_side_error(e):
                     self._record_breaker_result(token.domain, False)
@@ -1761,7 +1969,9 @@ class BaseEngine:
                     sleep_time = self.apiErrorWait + random.random()
                 else:
                     # https://aws.amazon.com/cn/blogs/architecture/exponential-backoff-and-jitter/
-                    sleep_time = 2 ** min(api_try_count, 6)
+                    # 指数封顶 2^8=256s：持续限流（429 不消耗尝试预算、退避持续走指数）时
+                    # 把重试间隔拉长到分钟级，避免以高频持续敲已被限流的上游
+                    sleep_time = 2 ** min(api_try_count, 8)
                     sleep_time = random.randint(0, sleep_time)
                 # 所有重试基础等待 1s：抖动摇出 0 时也至少隔 1 秒再请求，避免立即齐射
                 sleep_time += 1.0
@@ -1772,6 +1982,49 @@ class BaseEngine:
                     token_info = ""
 
                 if is_rate_limited:
+                    # ── API 调用日志：429 单独记 status，限流从 api_calls 可见（终止轮也要落盘，先记录再终止）──
+                    if _call_trace:
+                        _lat = (time.monotonic() - _wall_started) * 1000
+                        api_logger.record(
+                            _call_trace, status="rate_limited", latency_ms=_lat,
+                            retry_count=api_attempts, error=(str(e) or "")[:2000],
+                        )
+                    # 持续限流熔断：冷却轮次用尽仍持续 429 则明确报错终止，不再无限空转
+                    if rl_trip is not None:
+                        _rl_trips, _rl_cooldown = rl_trip
+                        if (
+                            self.api_rate_limit_breaker_max_trips > 0
+                            and _rl_trips > self.api_rate_limit_breaker_max_trips
+                        ):
+                            _msg = (
+                                f"API 持续限流（429）经 {_rl_trips - 1} 轮冷却仍未恢复，终止翻译流程；"
+                                f"请检查 key 配额/中转站限流策略，或降低并发后重试"
+                            )
+                            LOGGER.error(f"[{self.eng_type}] {_msg}")
+                            self._record_runtime_error(
+                                kind="api",
+                                message=_msg,
+                                level="error",
+                                retry_count=api_attempts,
+                                sleep_seconds=float(_rl_cooldown),
+                            )
+                            raise JobCancelledError()
+                    # 服务端明确给出的恢复时间优先于本地退避猜测
+                    if retry_after > 0:
+                        sleep_time = max(sleep_time, retry_after)
+                    LOGGER.debug(
+                        f"[429 限流]{token_info}{file_name} 退避 {sleep_time:g}s 后重试"
+                        + (f"（遵循 Retry-After={retry_after:g}s）" if retry_after > 0 else "")
+                    )
+                    _rl_warn = self._warn_rate_limit_throttled(token.domain, sleep_time, retry_after)
+                    if _rl_warn:
+                        self._record_runtime_error(
+                            kind="api",
+                            message=_rl_warn,
+                            level="warning",
+                            retry_count=api_attempts,
+                            sleep_seconds=float(sleep_time),
+                        )
                     # bar 仅在翻译阶段/GenDic 赋值；元数据引擎独立运行无 bar，判空避免 AttributeError 打断退避重试
                     bar = getattr(self.pj_config, "bar", None)
                     if bar is not None:
