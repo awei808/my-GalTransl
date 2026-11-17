@@ -15,6 +15,7 @@ import os
 import re
 import time
 import unicodedata
+from datetime import datetime
 from typing import Any, Callable, Collection, Dict, List, Optional, Set, Tuple
 
 from GalTransl import (
@@ -1437,6 +1438,27 @@ def _tool_update_translation_entry(arguments: Dict[str, Any]) -> Dict[str, Any]:
     )
 
 
+# 任务时间戳存储口径为 UTC（server_runtime._utcnow_text，Z 后缀）；前端自行转本地时间，
+# 而 agent/脚本直接消费 MCP 输出会误读，故输出前转本地时区。键必须是 _JOB_SUMMARY_FIELDS 子集
+_JOB_TIME_FIELDS = ("created_at", "started_at", "finished_at")
+
+
+def _utc_text_to_local(value: Any) -> str:
+    """UTC ISO 串（Z 后缀）转本地时区 ISO 串（带偏移，如 +08:00）；空值返回空串，无法解析或无时区的原样返回。"""
+    if not value:
+        return ""
+    text = str(value).strip()
+    if not text:
+        return ""
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if dt.tzinfo is None:
+        return text
+    return dt.astimezone().isoformat()
+
+
 # 作业状态返回体只取这些字段（to_dict 的全量字段里 file_filter/config_overrides 对 agent 有用，其余裁掉）
 _JOB_SUMMARY_FIELDS = (
     "job_id",
@@ -1470,7 +1492,10 @@ def _tool_get_job_status(arguments: Dict[str, Any]) -> Dict[str, Any]:
     active = [job for job in mine if job.get("status") in ("pending", "running")]
 
     def _slim(job: Dict[str, Any]) -> Dict[str, Any]:
-        return {key: job.get(key) for key in _JOB_SUMMARY_FIELDS}
+        out = {key: job.get(key) for key in _JOB_SUMMARY_FIELDS}
+        for key in _JOB_TIME_FIELDS:
+            out[key] = _utc_text_to_local(out.get(key))
+        return out
 
     runtime_raw = get_json(f"/api/projects/{encode_project_dir(project_dir)}/runtime")
     runtime = {key: runtime_raw.get(key) for key in _RUNTIME_SUMMARY_FIELDS}
@@ -1516,8 +1541,8 @@ def _shape_fix_report(
         "source": source,
         "exists": True,
         "label": str(raw.get("label", "") or ""),
-        "started_at": str(raw.get("started_at", "") or ""),
-        "finished_at": str(raw.get("finished_at", "") or ""),
+        "started_at": _utc_text_to_local(raw.get("started_at")),
+        "finished_at": _utc_text_to_local(raw.get("finished_at")),
         "total": int(raw.get("total", 0) or 0),
         "truncated": bool(raw.get("truncated", False)),
     }

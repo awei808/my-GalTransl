@@ -10,6 +10,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from datetime import datetime
 from unittest import mock
 
 from GalTransl.ConfigHelper import detect_config_file
@@ -19,6 +20,7 @@ from GalTransl.mcp_tools import (
     _H_DENY_MESSAGE,
     _READ_ONLY_TOOL_NAMES,
     _attach_project_dir_warning,
+    _utc_text_to_local,
     call_mcp_tool,
     enforce_h_gate,
     validate_project_dir,
@@ -529,6 +531,8 @@ class JobToolTests(unittest.TestCase):
             result = call_mcp_tool("galtransl_get_job_status", {"project_dir": self.project_dir})
         self.assertEqual(result["active_job"]["job_id"], "b")
         self.assertEqual(result["active_job"]["file_filter"], ["01_a.json"])
+        # 缺失的时间键（None）输出统一为空串而非 null（与 fix_report 旧口径一致）
+        self.assertEqual(result["active_job"]["finished_at"], "")
         self.assertEqual([job["job_id"] for job in result["recent_jobs"]], ["b"])
         self.assertEqual(result["runtime"]["stage"], "翻译执行")
         self.assertEqual(result["runtime"]["summary"]["percent"], 40.0)
@@ -545,6 +549,57 @@ class JobToolTests(unittest.TestCase):
             result = call_mcp_tool("galtransl_get_job_status", {"project_dir": self.project_dir})
         self.assertIsNone(result["active_job"])
         self.assertEqual(result["recent_jobs"], [])
+
+    def test_utc_text_to_local_edge_cases(self) -> None:
+        self.assertEqual(_utc_text_to_local(""), "")
+        self.assertEqual(_utc_text_to_local(None), "")
+        # 非法值与无时区值原样返回
+        self.assertEqual(_utc_text_to_local("2"), "2")
+        self.assertEqual(_utc_text_to_local("2026-11-07T06:00:00"), "2026-11-07T06:00:00")
+        # Z 后缀与既有偏移串均转为本地时区表示且瞬时时刻不变
+        for utc_text in ("2026-11-07T06:00:00Z", "2026-11-07T14:00:00+08:00"):
+            local = _utc_text_to_local(utc_text)
+            self.assertEqual(
+                datetime.fromisoformat(local).timestamp(),
+                datetime.fromisoformat("2026-11-07T06:00:00+00:00").timestamp(),
+            )
+            self.assertFalse(local.endswith("Z"))
+
+    def test_get_job_status_times_converted_to_local(self) -> None:
+        jobs_payload = {
+            "jobs": [
+                {
+                    "job_id": "b",
+                    "project_dir": self.project_dir,
+                    "status": "completed",
+                    "translator": "ForGal-full-pipeline",
+                    "created_at": "2026-11-07T06:00:00Z",
+                    "started_at": "2026-11-07T06:00:01Z",
+                    "finished_at": "2026-11-07T06:01:00Z",
+                }
+            ]
+        }
+        with mock.patch(
+            "GalTransl.mcp_backend_client.get_json",
+            side_effect=[jobs_payload, {"stage": "", "summary": {}}],
+        ):
+            result = call_mcp_tool("galtransl_get_job_status", {"project_dir": self.project_dir})
+        job = result["recent_jobs"][0]
+        self.assertEqual(
+            datetime.fromisoformat(job["finished_at"]).timestamp(),
+            datetime.fromisoformat("2026-11-07T06:01:00+00:00").timestamp(),
+        )
+        self.assertFalse(job["finished_at"].endswith("Z"))
+        # 无法解析的占位值原样透传
+        with mock.patch(
+            "GalTransl.mcp_backend_client.get_json",
+            side_effect=[
+                {"jobs": [{"job_id": "x", "project_dir": self.project_dir, "created_at": "2"}]},
+                {"stage": "", "summary": {}},
+            ],
+        ):
+            result = call_mcp_tool("galtransl_get_job_status", {"project_dir": self.project_dir})
+        self.assertEqual(result["recent_jobs"][0]["created_at"], "2")
 
     def test_check_model_posts_expected_payload(self) -> None:
         with mock.patch("GalTransl.mcp_backend_client.post_json", return_value={"success": True}) as m:

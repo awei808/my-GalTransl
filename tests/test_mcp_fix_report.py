@@ -14,6 +14,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from datetime import datetime
 from unittest import mock
 
 from GalTransl.mcp_tools import _tool_get_fix_report, _tool_get_project_overview
@@ -131,6 +132,22 @@ class GetFixReportTests(unittest.TestCase):
         self.assertEqual(res["entries"][0]["old_dst"], "旧一")
         self.assertEqual(res["entries"][0]["new_dst"], "新一")
         self.assertEqual(res["entries"][1]["writes_main"], True)
+
+    def test_times_converted_to_local_timezone(self) -> None:
+        # UTC(Z) 存储口径在输出层转本地时区 ISO 串（带偏移），瞬时时刻不变
+        with mock.patch(
+            "GalTransl.mcp_backend_client.get_json", return_value=_live_payload()
+        ):
+            res = _tool_get_fix_report({"project_dir": self.project_dir})
+        self.assertEqual(
+            datetime.fromisoformat(res["started_at"]).timestamp(),
+            datetime.fromisoformat("2026-11-07T06:00:00+00:00").timestamp(),
+        )
+        self.assertEqual(
+            datetime.fromisoformat(res["finished_at"]).timestamp(),
+            datetime.fromisoformat("2026-11-07T06:01:00+00:00").timestamp(),
+        )
+        self.assertFalse(res["started_at"].endswith("Z"))
 
     def test_backend_down_falls_back_to_file(self) -> None:
         payload = _live_payload()
