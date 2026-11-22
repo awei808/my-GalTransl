@@ -263,7 +263,7 @@ class BatchTranslateGuardTests(unittest.IsolatedAsyncioTestCase, _ToneCheckTestB
 
     async def test_no_batch_metadata_checks_with_src_fallback(self) -> None:
         # 无批次元数据（无区间标注）→ 不再跳过：清旧标记后按原文口径照常检查
-        obj = self._make_obj({}, batches=None, llm_resp='ab1|{"id": 2, "reason": "过于书面"}')
+        obj = self._make_obj({}, batches=None, llm_resp='{"id": 2, "reason": "过于书面"}')
         trans_list = [_trans(1), _trans(2)]
         trans_list[0].tone_issue = "旧标记"
         with patch.object(
@@ -310,7 +310,7 @@ class BatchTranslateGuardTests(unittest.IsolatedAsyncioTestCase, _ToneCheckTestB
 
     async def test_marks_written_and_cleared_idempotently(self) -> None:
         batches = [{"区间": [1, 10], "视角": "创", "氛围": "日常", "用词色彩": "口语活泼"}]
-        obj = self._make_obj({}, batches=batches, llm_resp='ab1|{"id": 2, "reason": "过于书面"}')
+        obj = self._make_obj({}, batches=batches, llm_resp='{"id": 2, "reason": "过于书面"}')
         trans_list = [_trans(i) for i in range(1, 4)]
         trans_list[0].tone_issue = "旧标记"
         with patch.object(

@@ -222,7 +222,7 @@ class BatchTranslateTests(unittest.IsolatedAsyncioTestCase, _ReviewTestBase):
 
     async def test_only_marked_sentences_are_reviewed(self) -> None:
         obj = self._make_obj(
-            {}, llm_resp='ab1|{"id": 2, "keep": false}\ncd2|{"id": 3, "keep": true}'
+            {}, llm_resp='{"id": 2, "keep": false}\n{"id": 3, "keep": true}'
         )
         trans_list = [
             _trans(1, verbose=""),  # 未标记 → 不送复核
@@ -258,7 +258,7 @@ class BatchTranslateTests(unittest.IsolatedAsyncioTestCase, _ReviewTestBase):
         self.assertEqual(obj._llm_calls, [])
 
     async def test_problem_key_injects_first_round_reason(self) -> None:
-        obj = self._make_obj({}, llm_resp='ab1|{"id": 2, "keep": true}')
+        obj = self._make_obj({}, llm_resp='{"id": 2, "keep": true}')
         trans_list = [_trans(1, verbose="同义堆叠：非常非常"), _trans(2, verbose="1")]
         await obj.batch_translate("f.json", "c.json", trans_list, 20)
         user = obj._llm_calls[0][-1]["content"]
@@ -268,7 +268,7 @@ class BatchTranslateTests(unittest.IsolatedAsyncioTestCase, _ReviewTestBase):
     async def test_prompt_injects_metadata_only(self) -> None:
         obj = self._make_obj(
             {},
-            llm_resp='ab1|{"id": 1, "keep": true}',
+            llm_resp='{"id": 1, "keep": true}',
             metadata_block="\n<plot_metadata>\n角色: 創\n</plot_metadata>\n",
         )
         trans_list = [_trans(1, verbose="垫词过多")]
@@ -296,7 +296,7 @@ class BatchTranslateTests(unittest.IsolatedAsyncioTestCase, _ReviewTestBase):
 
     async def test_summary_logs_confirm_and_dismiss_counts(self) -> None:
         obj = self._make_obj(
-            {}, llm_resp='ab1|{"id": 1, "keep": true}\ncd2|{"id": 2, "keep": false}'
+            {}, llm_resp='{"id": 1, "keep": true}\n{"id": 2, "keep": false}'
         )
         trans_list = [_trans(1, verbose="原因A"), _trans(2, verbose="原因B")]
         with self.assertLogs("GalTransl", level="INFO") as cm:

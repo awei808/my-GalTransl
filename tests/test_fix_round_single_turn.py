@@ -205,7 +205,7 @@ class SingleModeResilienceTests(unittest.IsolatedAsyncioTestCase):
             calls["count"] += 1
             if calls["count"] == 1:
                 raise RuntimeError("boom")
-            return 'b2c|{"id": 2, "better": "修复译2"}', SimpleNamespace(
+            return '{"id": 2, "better": "修复译2"}', SimpleNamespace(
                 model_name="m", domain="x"
             )
 
@@ -229,7 +229,7 @@ class SingleModeResilienceTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_call_llm(self, messages, filename, idx_tip, *_a, **_k):
             # better 与当前译文相同：found=1、success=0，命中整批回显退化判定
-            return 'a1b|{"id": 1, "better": "译1"}', SimpleNamespace(
+            return '{"id": 1, "better": "译1"}', SimpleNamespace(
                 model_name="m", domain="x"
             )
 
@@ -254,7 +254,7 @@ class MultiModeRegressionTests(unittest.IsolatedAsyncioTestCase):
         t = make_translator(chat_mode="multi")
 
         async def fake_call_llm(self, messages, filename, idx_tip, *_a, **_k):
-            return 'a1b|{"id": 1, "better": "修复译1"}', SimpleNamespace(
+            return '{"id": 1, "better": "修复译1"}', SimpleNamespace(
                 model_name="m", domain="x"
             )
 

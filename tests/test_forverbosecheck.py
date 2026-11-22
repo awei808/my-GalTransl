@@ -378,7 +378,7 @@ class BatchTranslateTests(unittest.IsolatedAsyncioTestCase, _VerboseCheckTestBas
 
     async def test_marks_written_and_cleared_idempotently(self) -> None:
         obj = self._make_obj(
-            {}, llm_resp='ab1|{"id": 2, "reason": "重复陈述：「译文」/「译文」"}'
+            {}, llm_resp='{"id": 2, "reason": "重复陈述：「译文」/「译文」"}'
         )
         trans_list = [_trans(i) for i in range(1, 4)]
         trans_list[0].verbose_issue = "旧标记"
@@ -393,7 +393,7 @@ class BatchTranslateTests(unittest.IsolatedAsyncioTestCase, _VerboseCheckTestBas
     async def test_prompt_injects_task_metadata_and_input_only(self) -> None:
         obj = self._make_obj(
             {},
-            llm_resp='ab1|{"id": 1, "reason": "垫词过多：「译文」"}',
+            llm_resp='{"id": 1, "reason": "垫词过多：「译文」"}',
             metadata_block="\n<plot_metadata>\n角色: 創\n</plot_metadata>\n",
         )
         trans_list = [_trans(1)]
@@ -418,7 +418,7 @@ class BatchTranslateTests(unittest.IsolatedAsyncioTestCase, _VerboseCheckTestBas
         # 6 句整批回显（命中数达 _echo_min_hits）：首轮丢弃并追加纠正提示重试，
         # 重试仍回显 → 标记清空 + 记错误
         resp = "\n".join(
-            f'ab{i}|{{"id": {i}, "reason": "同义堆叠：「译文」/「译文」"}}'
+            f'{{"id": {i}, "reason": "同义堆叠：「译文」/「译文」"}}'
             for i in range(1, 7)
         )
         obj = self._make_obj({}, llm_resp=resp)
@@ -435,7 +435,7 @@ class BatchTranslateTests(unittest.IsolatedAsyncioTestCase, _VerboseCheckTestBas
     async def test_no_reason_ratio_discards_batch(self) -> None:
         # 6 句命中全无片段证据（推理正文/空 reason 被当成结果）：本批作废 +
         # 追加「没给片段」纠正提示重试一次，仍异常则记一次运行态错误
-        resp = "\n".join(f'ab{i}|{{"id": {i}}}' for i in range(1, 7))
+        resp = "\n".join(f'{{"id": {i}}}' for i in range(1, 7))
         obj = self._make_obj({}, llm_resp=resp)
         trans_list = [_trans(i) for i in range(1, 7)]
         with patch.object(
@@ -451,10 +451,10 @@ class BatchTranslateTests(unittest.IsolatedAsyncioTestCase, _VerboseCheckTestBas
     async def test_low_no_reason_ratio_keeps_valid_hits(self) -> None:
         # 12 句里 4 句命中、其中 1 句无证据：只逐条丢弃那 1 句，不整批作废（1/4 < 0.5）
         lines = [
-            f'ab{i}|{{"id": {i}, "reason": "同义堆叠：「译文」/「译文」"}}'
+            f'{{"id": {i}, "reason": "同义堆叠：「译文」/「译文」"}}'
             for i in range(1, 4)
         ]
-        lines.append('zz9|{"id": 4}')
+        lines.append('{"id": 4}')
         obj = self._make_obj({}, llm_resp="\n".join(lines))
         trans_list = [_trans(i) for i in range(1, 13)]
         with patch.object(
@@ -488,10 +488,10 @@ class BatchTranslateTests(unittest.IsolatedAsyncioTestCase, _VerboseCheckTestBas
     async def test_dropped_hits_summarized_in_round_log(self) -> None:
         # 低于整批作废门槛的逐条丢弃不留明细日志，必须在轮次汇总里给出计数
         lines = [
-            f'ab{i}|{{"id": {i}, "reason": "同义堆叠：「译文」/「译文」"}}'
+            f'{{"id": {i}, "reason": "同义堆叠：「译文」/「译文」"}}'
             for i in range(1, 3)
         ]
-        lines.append('zz9|{"id": 3}')  # 无片段证据，逐条丢弃
+        lines.append('{"id": 3}')  # 无片段证据，逐条丢弃
         obj = self._make_obj({}, llm_resp="\n".join(lines))
         trans_list = [_trans(i) for i in range(1, 13)]
         with patch.object(

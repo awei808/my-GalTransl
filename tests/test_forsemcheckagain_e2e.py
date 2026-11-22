@@ -82,7 +82,7 @@ class _MockHandler(BaseHTTPRequestHandler):
 
     protocol_version = "HTTP/1.0"  # 默认；显式声明避免 keep-alive 复用竞态
 
-    response_content = 'abc|{"id": 2, "keep": true, "reason": "人名错译：華恋→华良"}'
+    response_content = '{"id": 2, "keep": true, "reason": "人名错译：華恋→华良"}'
     response_status = 200
     request_count = 0
 
@@ -195,8 +195,8 @@ class ForSemCheckAgainE2ETests(unittest.IsolatedAsyncioTestCase):
 
     async def test_confirm_keeps_mark_dismiss_clears_mark(self) -> None:
         _MockHandler.response_content = (
-            'abc|{"id": 2, "keep": true, "reason": "人名错译：華恋→华良"}\n'
-            'def|{"id": 3, "keep": false}'
+            '{"id": 2, "keep": true, "reason": "人名错译：華恋→华良"}\n'
+            '{"id": 3, "keep": false}'
         )
         api = self._make_api()
         try:
@@ -243,7 +243,7 @@ class ForSemCheckAgainE2ETests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(trans_list[1].suspected_error, "疑似错误")
 
     async def test_missing_verdict_keeps_mark_fail_safe(self) -> None:
-        _MockHandler.response_content = 'abc|{"id": 2, "keep": false}'
+        _MockHandler.response_content = '{"id": 2, "keep": false}'
         api = self._make_api()
         try:
             trans_list = [

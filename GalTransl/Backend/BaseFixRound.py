@@ -11,7 +11,9 @@
 from __future__ import annotations
 
 import json
-from typing import Any, List, Optional
+import re
+from difflib import SequenceMatcher
+from typing import Any, Dict, List, Optional
 
 from GalTransl import LOGGER
 from GalTransl.CSentense import CTransList
@@ -30,6 +32,15 @@ from GalTransl.Backend.utils import (
 # 问题修复/复核轮附带的问题句上下文条数：默认值与上限（前后各 N 句）
 DEFAULT_FIX_CONTEXT_LINES = 4
 MAX_FIX_CONTEXT_LINES = 16
+
+# 串行守卫相似度阈值：better 与相邻句（前后各 1 句）的译文/原文去空白后做
+# SequenceMatcher 比较，ratio 达阈值判「把相邻句的改写挂到了本句 id」；None/<=0 关闭
+DEFAULT_SERIAL_GUARD_RATIO = 0.8
+
+
+def _compact_ws(text: str) -> str:
+    """去全部空白后返回（串行相似度比较口径：换行/空格差异不参与）。"""
+    return re.sub(r"\s+", "", text)
 
 # 上下文块的说明文案：置于注入块首尾，声明这些行仅供理解剧情、禁止对其输出
 CONTEXT_BLOCK_HEADER = (
@@ -68,6 +79,8 @@ class BaseSparseFixRound(ForGalJsonTranslate):
         "注意：上一轮你的输出疑似把整批输入全部回显（每句都输出了 better）。"
         "请重新逐句检查，仅输出确有需要修复/改进的句子；若本批无需处理，输出空代码块。"
     )
+    # 串行守卫相似度阈值（见 DEFAULT_SERIAL_GUARD_RATIO）；None/<=0 关闭
+    _serial_guard_ratio: Optional[float] = DEFAULT_SERIAL_GUARD_RATIO
 
     def _resolve_problem_context_lines(self) -> int:
         """读取问题句上下文条数配置（前后各 N 句），0=不附带。
@@ -314,7 +327,7 @@ class BaseSparseFixRound(ForGalJsonTranslate):
 
             result_text = preprocess_jsonline_response(raw_resp or "")
             success_count, found_count = self._parse_fix_response(
-                result_text, batch, n_symbol, filename=filename
+                result_text, batch, n_symbol, filename=filename, sig_list=sig_list
             )
 
             if self._warn_on_zero_found and result_text.strip() and found_count == 0:
@@ -404,29 +417,85 @@ class BaseSparseFixRound(ForGalJsonTranslate):
         self.trans_prompt = _apply_change_prompt(self.pj_config, self.trans_prompt)
         self._apply_internal_prompt_template_overrides()
 
+    @staticmethod
+    def _build_sig_of(
+        trans_list: CTransList, sig_list: Optional[List[str]]
+    ) -> Dict[int, str]:
+        """构建 id → 输入行哈希锚点映射；sig_list 缺失或长度不匹配时返回空（不校验）。"""
+        if not sig_list or len(sig_list) != len(trans_list):
+            return {}
+        return {t.index: sig for t, sig in zip(trans_list, sig_list)}
+
+    def _neighbor_serial_hit(self, tran, normalized: str) -> str:
+        """串行守卫：better 与相邻句（前后各 1 句）的译文/原文高度相似时返回命中描述。
+
+        兜底锚点校验拦不住的残余：锚点与 id 都对、内容实为相邻句的改写（实测错位
+        多为「改写下一句、id 写成本句」，锚点对、id 错，由锚点校验拦截）。误拦代价是
+        丢本轮结果（默认丢备选译文，swapFixToCurrent 开启的问题修复轮丢主译文修复，
+        均不会写错内容）；与本句原文相同的邻句（重复台词）整句跳过，任一侧去空白
+        后 <6 字的超短文本跳过该侧比较（ratio 对短文本/标点差异波动大）。
+        """
+        threshold = self._serial_guard_ratio
+        if not threshold or threshold <= 0:
+            return ""
+        compact = _compact_ws(normalized)
+        if not compact:
+            return ""
+        self_compact_src = _compact_ws(tran.post_src or "")
+        for direction, label in (("prev_tran", "前"), ("next_tran", "后")):
+            neighbor = getattr(tran, direction, None)
+            if neighbor is None:
+                continue
+            neighbor_compact_src = _compact_ws(neighbor.post_src or "")
+            if self_compact_src and self_compact_src == neighbor_compact_src:
+                continue
+            texts = (
+                ("译文", neighbor.proofread_zh or neighbor.pre_dst or ""),
+                ("原文", neighbor.post_src or ""),
+            )
+            for kind, text in texts:
+                neighbor_compact = _compact_ws(text)
+                if not neighbor_compact:
+                    continue
+                if len(compact) < 6 or len(neighbor_compact) < 6:
+                    continue
+                if SequenceMatcher(None, compact, neighbor_compact).ratio() >= threshold:
+                    return f"{label}邻句{kind}"
+        return ""
+
     def _parse_fix_response(
         self,
         result_text: str,
         trans_list: CTransList,
         n_symbol: str,
         filename: str = "",
+        sig_list: Optional[List[str]] = None,
     ) -> tuple:
         """按 id 稀疏解析 better 输出，返回 (success_count, found_count)。
 
         filename 用于把采纳明细写入运行时修复报告（任务完成后按文件展示）；
-        缺省（历史直调/测试）时不记录。
+        缺省（历史直调/测试）时不记录。sig_list 为本批输入行的哈希锚点（与
+        trans_list 一一对应）：提供时对带锚点的输出行做锚点↔id 配对校验，不
+        匹配即疑似串行整行丢弃；无锚点行与未提供 sig_list 时不校验（兼容历史
+        直调与零误拦）。
         """
         id_map = {t.index: t for t in trans_list}
+        sig_of = self._build_sig_of(trans_list, sig_list)
         success_count = 0
         found_count = 0
         rejected_count = 0
+        anchor_mismatch_count = 0
+        serial_guard_count = 0
         applied = []
         for line in result_text.splitlines():
             line = line.strip()
             if not line:
                 continue
+            anchor = None
             if "|" in line:
-                json_part = line.split("|", 1)[1].strip()
+                parts = line.split("|", 1)
+                anchor = parts[0].strip()
+                json_part = parts[1].strip()
             else:
                 json_part = line
             obj = decode_json_line_part(json_part)
@@ -438,6 +507,16 @@ class BaseSparseFixRound(ForGalJsonTranslate):
                 continue
             tran = id_map.get(line_id)
             if tran is None:
+                continue
+            if sig_of and anchor is not None and anchor != sig_of.get(line_id):
+                # 锚点↔id 配对校验：输出行锚点不属于该 id 的输入行 → 内容归属
+                # 不可信（实测错位多为「改写下一句、id 写成本句」），整行丢弃
+                anchor_mismatch_count += 1
+                found_count += 1
+                LOGGER.debug(
+                    f"{self._log_tag} 句子 {line_id} 输出行锚点不匹配"
+                    f"（期望 {sig_of.get(line_id)!r}，实际 {anchor!r}），丢弃"
+                )
                 continue
             if tran.post_src != "" and better.strip() == "":
                 continue
@@ -494,6 +573,14 @@ class BaseSparseFixRound(ForGalJsonTranslate):
                         f"（疑似原文回显或字形改写回显），跳过"
                     )
                     continue
+            serial_hit = self._neighbor_serial_hit(tran, normalized)
+            if serial_hit:
+                serial_guard_count += 1
+                LOGGER.debug(
+                    f"{self._log_tag} 句子 {line_id} 的 better 与{serial_hit}高度相似"
+                    f"（疑似把相邻句的改写挂错 id），丢弃"
+                )
+                continue
             if self._apply_better_result(tran, current_dst, normalized, line_id):
                 success_count += 1
                 applied.append(tran)
@@ -502,6 +589,16 @@ class BaseSparseFixRound(ForGalJsonTranslate):
                 )
         if rejected_count:
             LOGGER.debug(f"{self._log_tag} 本批丢弃 {rejected_count} 条非法 better")
+        if anchor_mismatch_count:
+            LOGGER.info(
+                f"{self._log_tag} 本批拦截 {anchor_mismatch_count} 条锚点不匹配的输出行"
+                f"（id 与哈希锚点不配对，疑似串行），已丢弃"
+            )
+        if serial_guard_count:
+            LOGGER.info(
+                f"{self._log_tag} 本批拦截 {serial_guard_count} 条与相邻句译文高度相似的"
+                f"备选（疑似串行），已丢弃"
+            )
         if applied:
             # 实时推送结果预览（前端翻译控制台"结果预览"，覆盖 improve/brfix/jpfix/banfix/fix 各修复轮）
             self.push_result_preview(

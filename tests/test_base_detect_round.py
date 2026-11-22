@@ -251,5 +251,101 @@ class RoundStartLogTests(unittest.TestCase):
                 )
 
 
+class AnchorGuardTests(unittest.TestCase):
+    """检测/复核轮解析的锚点↔id 配对校验：拦「判定挂错句」的串行输出。
+
+    检测轮拦下的是错挂的 issue 标记；复核轮拦下的 keep:false 会撤销错句的
+    正确标记——锚点不匹配行丢弃后该句按未回复走 fail-safe 保留既有标记。
+    """
+
+    def _engine(self, cls):
+        e = cls.__new__(cls)
+        e.pj_config = _FakeConfig()
+        e.push_result_preview = lambda *a, **k: None
+        return e
+
+    def test_detect_anchor_match_applies(self) -> None:
+        e = self._engine(ForSemCheck)
+        tr = _trans(1)
+        hit, _ = e._parse_fix_response(
+            'a1b|{"id": 1, "reason": "人名错译"}', [tr], "", sig_list=["a1b"]
+        )
+        self.assertEqual(hit, 1)
+        self.assertEqual(tr.suspected_error, "人名错译")
+
+    def test_detect_anchor_mismatch_dropped(self) -> None:
+        e = self._engine(ForSemCheck)
+        tr = _trans(1)
+        hit, _ = e._parse_fix_response(
+            'zz9|{"id": 1, "reason": "人名错译"}', [tr], "", sig_list=["a1b"]
+        )
+        self.assertEqual(hit, 0)
+        self.assertEqual(getattr(tr, "suspected_error", ""), "")
+
+    def test_detect_line_without_anchor_still_applies(self) -> None:
+        e = self._engine(ForSemCheck)
+        tr = _trans(1)
+        hit, _ = e._parse_fix_response(
+            '{"id": 1, "reason": "人名错译"}', [tr], "", sig_list=["a1b"]
+        )
+        self.assertEqual(hit, 1)
+
+    def test_review_anchor_match_dismisses(self) -> None:
+        e = self._engine(ForSemCheckAgain)
+        tr = _trans(1, marker_attr="suspected_error")
+        confirm, dismiss = e._parse_confirm_response(
+            'a1b|{"id": 1, "keep": false}', [tr], sig_list=["a1b"]
+        )
+        self.assertEqual((confirm, dismiss), (0, 1))
+        self.assertEqual(tr.suspected_error, "")
+
+    def test_review_anchor_mismatch_keeps_fail_safe(self) -> None:
+        e = self._engine(ForSemCheckAgain)
+        tr = _trans(1, marker_attr="suspected_error")
+        confirm, dismiss = e._parse_confirm_response(
+            'zz9|{"id": 1, "keep": false}', [tr], sig_list=["a1b"]
+        )
+        self.assertEqual((confirm, dismiss), (0, 0))
+        # 锚点不匹配行被丢弃：该句按未回复 fail-safe 保留既有标记
+        self.assertEqual(tr.suspected_error, "旧标记")
+
+    def test_review_no_sig_list_skips_anchor_check(self) -> None:
+        e = self._engine(ForSemCheckAgain)
+        tr = _trans(1, marker_attr="suspected_error")
+        confirm, dismiss = e._parse_confirm_response(
+            'zz9|{"id": 1, "keep": false}', [tr]
+        )
+        self.assertEqual((confirm, dismiss), (0, 1))
+        self.assertEqual(tr.suspected_error, "")
+
+    def test_anchor_mismatch_counted_into_quality_and_anomaly(self) -> None:
+        # 整批锚点不匹配：行计入 quality["anchor_mismatch"]，达门槛判 anchor 异常
+        # （走重试链路，不再静默表现为「0 命中、检测通过」）
+        e = self._engine(ForSemCheck)
+        trans_list = [_trans(i) for i in range(1, 7)]
+        quality: dict = {}
+        hit, _ = e._parse_fix_response(
+            "\n".join(f'zz{i}|{{"id": {i}, "reason": "人名错译"}}' for i in range(1, 7)),
+            trans_list,
+            "",
+            quality,
+            sig_list=[f"a{i}b" for i in range(1, 7)],
+        )
+        self.assertEqual(hit, 0)
+        self.assertEqual(quality.get("anchor_mismatch"), 6)
+        anomaly = e._detect_batch_anomaly(hit, len(trans_list), quality)
+        self.assertIsNotNone(anomaly)
+        self.assertEqual(anomaly[0], "anchor")
+        self.assertIn("锚点不匹配率过高", anomaly[1])
+        # 专用纠正提示已配置（_judge_batch 重试分支复用）
+        self.assertIn("锚点", ForSemCheck._anchor_retry_hint)
+
+    def test_anomaly_none_when_anchor_mismatch_below_threshold(self) -> None:
+        # 零星锚点不匹配（低于整批门槛）：不判异常，只逐条丢弃
+        e = self._engine(ForSemCheck)
+        quality = {"anchor_mismatch": 1}
+        self.assertIsNone(e._detect_batch_anomaly(3, 6, quality))
+
+
 if __name__ == "__main__":
     unittest.main()

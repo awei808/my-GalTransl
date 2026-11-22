@@ -275,8 +275,8 @@ class BatchTranslateGuardTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_llm(messages, filename, idx_tip, cb):
             resp = (
-                'abc|{"id": 2, "keep": true, "reason": "人名错译"}\n'
-                'def|{"id": 3, "keep": false}'
+                '{"id": 2, "keep": true, "reason": "人名错译"}\n'
+                '{"id": 3, "keep": false}'
             )
             return resp, None
 

@@ -82,7 +82,7 @@ class _MockHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0))
         if length:
             self.rfile.read(length)
-        content = 'abc|{"id": 2, "reason": "译文串行"}'
+        content = '{"id": 2, "reason": "译文串行"}'
         resp = {
             "id": "chatcmpl-mock",
             "object": "chat.completion",

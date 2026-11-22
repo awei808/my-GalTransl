@@ -539,8 +539,9 @@ class SemcheckEchoBatchTests(unittest.IsolatedAsyncioTestCase):
 
     @staticmethod
     def _echo_resp(total: int = 40) -> str:
+        # 无锚点行（锚点校验跳过），命中率达阈值触发整批回显判定
         return "\n".join(
-            f'x{i:02d}|{{"id": {i}, "reason": "疑似错误"}}' for i in range(1, total + 1)
+            f'{{"id": {i}, "reason": "疑似错误"}}' for i in range(1, total + 1)
         )
 
     async def test_echo_then_success_keeps_nothing_and_no_error(self) -> None:
@@ -561,7 +562,7 @@ class SemcheckEchoBatchTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_partial_hits_kept(self) -> None:
         # 正常批次（少量命中）：标记保留，不重试不告警；reason 为具体差异说明
-        resp = '\nx01|{"id": 2, "reason": "人名错译"}\nx02|{"id": 5, "reason": "译文串行"}'
+        resp = '\n{"id": 2, "reason": "人名错译"}\n{"id": 5, "reason": "译文串行"}'
         obj = await self._run([resp])
         self.assertEqual(obj._targets[1].suspected_error, "人名错译")  # id 2
         self.assertEqual(obj._targets[4].suspected_error, "译文串行")  # id 5

@@ -233,7 +233,7 @@ class BatchTranslateIntegrationTests(unittest.IsolatedAsyncioTestCase):
         called = await self._run(
             t,
             trans_list,
-            'a1b|{"id": 1, "better": "修复译1"}',
+            '{"id": 1, "better": "修复译1"}',
         )
         self.assertEqual(len(called), 1)
         self.assertEqual(trans_list[0].alt_dst, "修复译1")
@@ -269,7 +269,7 @@ class BatchTranslateIntegrationTests(unittest.IsolatedAsyncioTestCase):
             calls["count"] += 1
             if calls["count"] == 1:
                 raise RuntimeError("boom")
-            return 'b2c|{"id": 2, "better": "修复译2"}', SimpleNamespace(
+            return '{"id": 2, "better": "修复译2"}', SimpleNamespace(
                 model_name="m", domain="x"
             )
 
@@ -336,8 +336,8 @@ class BatchTranslateIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 make_tran(2, "時計", "译2"),
             ]
             resp = (
-                'a1b|{"id": 1, "better": "後で"}\n'
-                'c2d|{"id": 2, "better": "時計"}'
+                '{"id": 1, "better": "後で"}\n'
+                '{"id": 2, "better": "時計"}'
             )
             await self._run(t, trans_list, resp)
             # 两句均被精确回显过滤拦截，alt_dst 不写入
@@ -364,8 +364,8 @@ class BatchTranslateIntegrationTests(unittest.IsolatedAsyncioTestCase):
             make_tran(2, "残留日文：です", "译2", post_src="src\n"),
         ]
         resp = (
-            'a1b|{"id": 1, "better": "src<br>"}\n'
-            'c2d|{"id": 2, "better": "src<br>"}'
+            '{"id": 1, "better": "src<br>"}\n'
+            '{"id": 2, "better": "src<br>"}'
         )
         await self._run(t, trans_list, resp)
         # 触发退化告警
@@ -561,7 +561,7 @@ class FixChangeRecordTests(unittest.IsolatedAsyncioTestCase):
     async def test_applied_change_recorded(self) -> None:
         t = self._translator()
         trans_list = [make_tran(1, "残留日文：です", "译1")]
-        await self._run(t, trans_list, 'a1b|{"id": 1, "better": "修复译1"}')
+        await self._run(t, trans_list, '{"id": 1, "better": "修复译1"}')
         snap = self._snapshot()
         self.assertEqual(snap["total"], 1)
         self.assertEqual(snap["finished_at"], "")  # 任务未收尾，报告仍打开
@@ -583,7 +583,7 @@ class FixChangeRecordTests(unittest.IsolatedAsyncioTestCase):
     async def test_writes_main_true_when_swap(self) -> None:
         t = self._translator(swap=True)
         trans_list = [make_tran(1, "残留日文：です", "旧译文")]
-        await self._run(t, trans_list, 'a1b|{"id": 1, "better": "新译文"}')
+        await self._run(t, trans_list, '{"id": 1, "better": "新译文"}')
         entry = self._snapshot()["files"][0]["entries"][0]
         self.assertEqual(entry["writes_main"], True)
         # swap 行为本身不变：主译文覆盖、旧译文入 alt_dst
@@ -608,7 +608,7 @@ class FixChangeRecordTests(unittest.IsolatedAsyncioTestCase):
             "GalTransl.server_runtime.record_fix_change",
             side_effect=RuntimeError("boom"),
         ):
-            await self._run(t, trans_list, 'a1b|{"id": 1, "better": "修复译1"}')
+            await self._run(t, trans_list, '{"id": 1, "better": "修复译1"}')
         # 记录失败只打 debug 日志，修复结果照常应用
         self.assertEqual(trans_list[0].alt_dst, "修复译1")
         self.assertEqual(self._snapshot()["total"], 0)
@@ -618,7 +618,7 @@ class FixChangeRecordTests(unittest.IsolatedAsyncioTestCase):
         t = make_translator(ForImproveTranslation)
         t.pj_config.runtime_project_dir = self.project_dir
         trans_list = [make_tran(1, "", "译1")]
-        await self._run(t, trans_list, 'a1b|{"id": 1, "better": "改进译1"}')
+        await self._run(t, trans_list, '{"id": 1, "better": "改进译1"}')
         entry = self._snapshot()["files"][0]["entries"][0]
         self.assertEqual(entry["backend"], "ForImproveTranslation")
         self.assertEqual(entry["problems"], "")
@@ -643,7 +643,7 @@ class BatchTranslateContextInjectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_fix_round_prepends_context(self) -> None:
         t = make_translator(ForJPResidue)
         trans_list = make_linked_trans(6, problem_at=(3,))
-        resp = 'a1b|{"id": 3, "better": "新译三"}'
+        resp = '{"id": 3, "better": "新译三"}'
         await self._run(t, trans_list, resp)
         self.assertIn(CONTEXT_BLOCK_HEADER, t._captured_input)
         self.assertIn(CONTEXT_BLOCK_FOOTER, t._captured_input)
@@ -668,16 +668,150 @@ class BatchTranslateContextInjectionTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
         trans_list = make_linked_trans(6, problem_at=(3,))
-        resp = 'a1b|{"id": 3, "better": "新译三"}'
+        resp = '{"id": 3, "better": "新译三"}'
         await self._run(t, trans_list, resp)
         self.assertNotIn(CONTEXT_BLOCK_HEADER, t._captured_input)
 
     async def test_improve_round_no_context(self) -> None:
         t = make_translator(ForImproveTranslation)
         trans_list = make_linked_trans(6)
-        resp = 'a1b|{"id": 3, "better": "新译三"}'
+        resp = '{"id": 3, "better": "新译三"}'
         await self._run(t, trans_list, resp)
         self.assertNotIn(CONTEXT_BLOCK_HEADER, t._captured_input)
+
+
+class AnchorAndSerialGuardTests(unittest.TestCase):
+    """锚点↔id 配对校验与相邻句串行守卫：拦「把相邻句的改写挂错 id」的串行输出。
+
+    实测错位形态（魔王的地下要塞2 サファイア＿１６）：模型改写第 N+1 句内容、
+    id 却写成本句（锚点对、id 错）由锚点校验拦截；锚点与 id 都对而内容是相邻句
+    改写的残余由串行守卫兜底。
+    """
+
+    def setUp(self) -> None:
+        self.t = make_translator(ForJPResidue)
+
+    def test_anchor_match_applies(self) -> None:
+        trans_list = [make_tran(1, "残留日文：です", "译1")]
+        success, found = self.t._parse_fix_response(
+            'a1b|{"id": 1, "better": "修复译1"}', trans_list, "", sig_list=["a1b"]
+        )
+        self.assertEqual((success, found), (1, 1))
+        self.assertEqual(trans_list[0].alt_dst, "修复译1")
+
+    def test_anchor_mismatch_dropped_and_counted_into_found(self) -> None:
+        trans_list = [make_tran(1, "残留日文：です", "译1")]
+        success, found = self.t._parse_fix_response(
+            'zz9|{"id": 1, "better": "修复译1"}', trans_list, "", sig_list=["a1b"]
+        )
+        # 锚点不属于该 id 的输入行 → 整行丢弃；计入 found 使整批被拦可触发退化告警
+        self.assertEqual((success, found), (0, 1))
+        self.assertEqual(trans_list[0].alt_dst, "")
+
+    def test_line_without_anchor_still_applies(self) -> None:
+        # 无锚点行不校验（兼容推理正文捞行与历史直调，零误拦优先）
+        trans_list = [make_tran(1, "残留日文：です", "译1")]
+        success, found = self.t._parse_fix_response(
+            '{"id": 1, "better": "修复译1"}', trans_list, "", sig_list=["a1b"]
+        )
+        self.assertEqual((success, found), (1, 1))
+        self.assertEqual(trans_list[0].alt_dst, "修复译1")
+
+    def test_no_sig_list_skips_anchor_check(self) -> None:
+        # 未提供 sig_list（历史 3 参直调）时不校验锚点
+        trans_list = [make_tran(1, "残留日文：です", "译1")]
+        success, found = self.t._parse_fix_response(
+            'zz9|{"id": 1, "better": "修复译1"}', trans_list, ""
+        )
+        self.assertEqual((success, found), (1, 1))
+
+    def test_neighbor_serial_guard_drops_copied_neighbor(self) -> None:
+        # better ≈ 后邻句译文（实测形态：模型把下一句的译文挂到本句 id）→ 丢弃
+        t1 = make_tran(1, "", "今晚的月色真美", post_src="今夜は月が綺麗だね")
+        t2 = make_tran(2, "", "她说她昨天已经回家了", post_src="昨日はもう帰ったと言っていた")
+        t1.next_tran = t2
+        t2.prev_tran = t1
+        success, found = self.t._parse_fix_response(
+            'a1b|{"id": 1, "better": "她说她昨天已经回家了呀"}',
+            [t1],
+            "",
+            sig_list=["a1b"],
+        )
+        self.assertEqual((success, found), (0, 1))
+        self.assertEqual(t1.alt_dst, "")
+
+    def test_neighbor_serial_guard_covers_neighbor_src(self) -> None:
+        # better ≈ 前邻句原文（串行守卫同时比对相邻句原文）→ 丢弃
+        t0 = make_tran(0, "", "开场白", post_src="ここは夜の図書館")
+        t1 = make_tran(1, "", "普通译文")
+        t0.next_tran = t1
+        t1.prev_tran = t0
+        success, found = self.t._parse_fix_response(
+            'a1b|{"id": 1, "better": "ここは夜の図書館です"}',
+            [t1],
+            "",
+            sig_list=["a1b"],
+        )
+        self.assertEqual((success, found), (0, 1))
+        self.assertEqual(t1.alt_dst, "")
+
+    def test_neighbor_serial_guard_skips_same_src_neighbor(self) -> None:
+        # 邻句与本句原文相同（重复台词）：改写与邻句译文天然高相似（本例 ratio≈0.94
+        # 会命中守卫），同原文跳过分支生效后不拦——文本须 ≥6 字以隔离短文本跳过分支
+        t1 = make_tran(1, "", "早上好", post_src="おはようございます")
+        t2 = make_tran(2, "", "早上好呀今天真好", post_src="おはようございます")
+        t1.next_tran = t2
+        t2.prev_tran = t1
+        success, found = self.t._parse_fix_response(
+            'a1b|{"id": 1, "better": "早上好呀今天真好啊"}', [t1], "", sig_list=["a1b"]
+        )
+        self.assertEqual((success, found), (1, 1))
+        self.assertEqual(t1.alt_dst, "早上好呀今天真好啊")
+
+    def test_neighbor_serial_guard_skips_short_text(self) -> None:
+        # 任一侧去空白后 <6 字的超短文本：ratio 对标点差异波动大，跳过该侧比较
+        t1 = make_tran(1, "", "今晚的月色真美")
+        t2 = make_tran(2, "", "早上好", post_src="おはよう")
+        t1.next_tran = t2
+        t2.prev_tran = t1
+        success, found = self.t._parse_fix_response(
+            'a1b|{"id": 1, "better": "早上好！"}', [t1], "", sig_list=["a1b"]
+        )
+        self.assertEqual((success, found), (1, 1))
+        self.assertEqual(t1.alt_dst, "早上好！")
+
+    def test_neighbor_serial_guard_allows_normal_rewrite(self) -> None:
+        t1 = make_tran(1, "", "今晚的月色真美")
+        t2 = make_tran(2, "", "她说她昨天已经回家了")
+        t1.next_tran = t2
+        t2.prev_tran = t1
+        success, found = self.t._parse_fix_response(
+            'a1b|{"id": 1, "better": "今晚月亮真漂亮啊"}', [t1], "", sig_list=["a1b"]
+        )
+        self.assertEqual((success, found), (1, 1))
+        self.assertEqual(t1.alt_dst, "今晚月亮真漂亮啊")
+
+    def test_serial_guard_off_when_ratio_none(self) -> None:
+        t1 = make_tran(1, "", "今晚的月色真美")
+        t2 = make_tran(2, "", "她说她昨天已经回家了")
+        t1.next_tran = t2
+        t2.prev_tran = t1
+        self.t._serial_guard_ratio = None
+        success, _ = self.t._parse_fix_response(
+            'a1b|{"id": 1, "better": "她说她昨天已经回家了呀"}',
+            [t1],
+            "",
+            sig_list=["a1b"],
+        )
+        self.assertEqual(success, 1)
+
+    def test_sig_list_length_mismatch_skips_anchor_check(self) -> None:
+        # sig_list 与批次长度不匹配（防御路径）：不校验，保持旧行为
+        trans_list = [make_tran(1, "残留日文：です", "译1")]
+        success, found = self.t._parse_fix_response(
+            'zz9|{"id": 1, "better": "修复译1"}', trans_list, "", sig_list=["a1b", "c2d"]
+        )
+        self.assertEqual((success, found), (1, 1))
 
 
 if __name__ == "__main__":

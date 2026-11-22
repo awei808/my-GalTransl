@@ -33,6 +33,8 @@ ForVerboseCheck 及各自 Again 复核轮）此前各自实现令牌池降级、
 
 异常输出防御（fail-safe，见 `_parse_fix_response` / `_detect_batch_anomaly`）：
 - 输出行带 `src`/`dst` 键 → 模型把输入行回显成了判定结果，整行丢弃；
+- 输出行锚点与 id 不配对（`_build_sig_of` 校验，见 BaseFixRound 同名机制）→
+  疑似串行整行丢弃；本批「锚点不匹配率」超阈值 → 整批作废并重试/记运行态错误；
 - 开启 `_reason_evidence_required` 的引擎，`reason` 为空或片段在译文中找不到 →
   该条不写标记；本批「无理由命中率」超阈值 → 整批作废并记一次运行态错误。
 """
@@ -116,6 +118,12 @@ class BaseDetectRound(BaseImproveRound):
         "注意：上一轮你输出的命中句多数没有给出可核对的具体原因。"
         "请重新逐句判断，仅输出确实有问题的句子，并为每句写明具体原因；"
         "若无问题，输出空代码块。"
+    )
+    # 锚点不匹配异常重试追加的纠正提示（模型未照抄输入行行首的 3 字符锚点）
+    _anchor_retry_hint = (
+        "注意：上一轮输出的大量行的哈希锚点与 id 不配对。"
+        "每行输出必须原样复制对应输入行行首的 3 字符锚点（锚点|{...} 格式）。"
+        "请对照输入逐行核对锚点后重新输出。"
     )
 
     # 日志措辞：逐字对齐各后端原有文案
@@ -254,7 +262,7 @@ class BaseDetectRound(BaseImproveRound):
                     f" 区间[{lo}-{hi}] sentences={len(batch)}"
                 )
             idx_tip = self._build_idx_tip(batch)
-            _input_list, _sig_list, n_symbol, input_src = self._build_input_jsonlines(
+            _input_list, sig_list, n_symbol, input_src = self._build_input_jsonlines(
                 batch,
                 proofread=True,
                 filename=filename,
@@ -279,7 +287,8 @@ class BaseDetectRound(BaseImproveRound):
                     f"backend={self.eng_type} | sentences={len(batch)}"
                 )
             batch_note_or_none = await self._judge_batch(
-                filename, batch, idx_tip, n_symbol, user_content, stats
+                filename, batch, idx_tip, n_symbol, user_content, stats,
+                sig_list=sig_list,
             )
             if batch_note_or_none is not None:
                 LOGGER.debug(
@@ -297,12 +306,14 @@ class BaseDetectRound(BaseImproveRound):
         n_symbol: str,
         user_content: str,
         stats: dict,
+        sig_list: Optional[List[str]] = None,
     ) -> Optional[str]:
         """对单批调用 LLM 并应用结果；返回本批结论摘要，None 表示本批无结论。
 
-        本批输出被判为异常时（整批回显 / 无理由命中率过高）丢弃本批标记，并追加
-        对应纠正提示重试一次；重试仍异常则整批丢弃并记一次运行态错误
-        （fail-safe，不写脏标记）。每批最多重试一次。
+        本批输出被判为异常时（整批回显 / 锚点不匹配率过高 / 无理由命中率过高）
+        丢弃本批标记，并追加对应纠正提示重试一次；重试仍异常则整批丢弃并记一次
+        运行态错误（fail-safe，不写脏标记）。每批最多重试一次。sig_list 为本批
+        输入行的哈希锚点，透传给解析方法做锚点↔id 配对校验（拦错挂 id 的串行输出）。
         """
         batch_retried = False
         while True:
@@ -327,15 +338,20 @@ class BaseDetectRound(BaseImproveRound):
                 return None
             result_text = preprocess_jsonline_response(raw_resp or "")
             if self._parse_mode == "confirm":
-                confirm, dismiss = self._parse_confirm_response(result_text, batch)
+                confirm, dismiss = self._parse_confirm_response(
+                    result_text, batch, sig_list=sig_list
+                )
                 stats["confirm"] += confirm
                 stats["dismiss"] += dismiss
                 return f"确认 {confirm} 句，撤销 {dismiss} 句"
             quality: Dict[str, int] = {}
-            hit, _ = self._parse_fix_response(result_text, batch, n_symbol, quality)
+            hit, _ = self._parse_fix_response(
+                result_text, batch, n_symbol, quality, sig_list=sig_list
+            )
             anomaly = self._detect_batch_anomaly(hit, len(batch), quality)
             if self._echo_retry_enabled and anomaly is not None:
-                # 异常输出（整批回显 / 无理由命中率过高）：丢弃本批标记，必要时重试一次
+                # 异常输出（整批回显 / 锚点不匹配率过高 / 无理由命中率过高）：
+                # 丢弃本批标记，必要时重试一次
                 anomaly_kind, anomaly_desc = anomaly
                 for t in batch:
                     setattr(t, self._marker_attr, "")
@@ -344,6 +360,8 @@ class BaseDetectRound(BaseImproveRound):
                 retry_hint = (
                     self._echo_retry_hint
                     if anomaly_kind == "echo"
+                    else self._anchor_retry_hint
+                    if anomaly_kind == "anchor"
                     else self._reason_retry_hint
                 )
                 if not batch_retried and retry_hint:
@@ -377,9 +395,13 @@ class BaseDetectRound(BaseImproveRound):
         - `echo` 回显输入行：`quality["echo_lines"]`（带 src/dst 的输出行）达到
           `_is_echo_response` 门槛——模型把推理正文里的输入行整片回显成了结果；
         - `echo` 整批回显：命中率 ≥ `_echo_hit_ratio` 且命中数 ≥ `_echo_min_hits`；
+        - `anchor` 锚点不匹配率过高：`quality["anchor_mismatch"]` 达到
+          `_is_echo_response` 门槛——模型没照抄输入行锚点，判定归属不可信，
+          行已在解析时丢弃（不写标记），必须在整批层面重试/作废，不能静默成
+          「0 命中、检测通过」；
         - `reason`：「无片段证据命中数 / 模型输出命中行数」> `_reason_anomaly_ratio`
           且规模 ≥ `_reason_anomaly_min_hits`——模型把推理过程或空 reason 当成了
-          判定结果，这类命中在前端显示为「没有原因的节奏冗长」，必须整批作废。
+          判定结果，这类命中在前端显示成「没有原因的节奏冗长」，必须整批作废。
 
         第一类的行已在解析时丢弃（不写标记），故必须在此单独判一次：否则整批
         回显输入行会退化成「0 命中、不重试、不留痕」，把检测失败显示成检测通过。
@@ -389,6 +411,12 @@ class BaseDetectRound(BaseImproveRound):
             return ("echo", f"整批回显输入行（{echo_lines}/{batch_size} 行带 src/dst）")
         if self._is_echo_response(hit, batch_size):
             return ("echo", f"整批回显（命中 {hit}/{batch_size} 句）")
+        anchor_mismatch = int(quality.get("anchor_mismatch", 0) or 0)
+        if self._is_echo_response(anchor_mismatch, batch_size):
+            return (
+                "anchor",
+                f"锚点不匹配率过高（{anchor_mismatch}/{batch_size} 行锚点与 id 不配对）",
+            )
         no_reason = int(quality.get("no_reason", 0) or 0)
         raw_hit = hit + no_reason
         if raw_hit < self._reason_anomaly_min_hits or raw_hit <= 0:
@@ -761,28 +789,38 @@ class BaseDetectRound(BaseImproveRound):
         trans_list: CTransList,
         n_symbol: str,
         quality: Optional[Dict[str, int]] = None,
+        sig_list: Optional[List[str]] = None,
     ) -> Tuple[int, int]:
         """按 id 稀疏解析判定结果（仅取 id 与可选 reason），命中句置标记。
 
         返回 (hit_count, hit_count) 使基类进度计数一致。
 
-        两道 fail-safe，都是为了拦住「模型推理过程被当成判定结果」：
+        三道 fail-safe，都是为了拦住「模型推理过程被当成判定结果」：
         - 输出行带 `_echo_line_keys`（src/dst，输入行才有的键）→ 整行丢弃；
+        - 输出行锚点与 id 不配对（sig_list 提供时）→ 疑似串行整行丢弃；
         - `_reason_evidence_required` 时，reason 为空或「」片段在译文中找不到 →
           该条不写标记，只计入质量统计。
 
-        quality 传入时回填本批质量计数（`echo_lines` / `no_reason`），供
-        `_detect_batch_anomaly` 判定本批是否整体作废。
+        sig_list 为本批输入行的哈希锚点：提供时对带锚点的输出行做锚点↔id 配对
+        校验，不匹配即疑似串行（判定挂错句）整行丢弃；无锚点行与未提供时不校验。
+
+        quality 传入时回填本批质量计数（`echo_lines` / `anchor_mismatch` /
+        `no_reason`），供 `_detect_batch_anomaly` 判定本批是否整体作废。
         """
         id_map = {t.index: t for t in trans_list}
+        sig_of = self._build_sig_of(trans_list, sig_list)
         hit_count = 0
+        anchor_mismatch_count = 0
         hits = []
         for line in result_text.splitlines():
             line = line.strip()
             if not line:
                 continue
+            anchor = None
             if "|" in line:
-                json_part = line.split("|", 1)[1].strip()
+                parts = line.split("|", 1)
+                anchor = parts[0].strip()
+                json_part = parts[1].strip()
             else:
                 json_part = line
             obj = decode_json_line_part(json_part)
@@ -798,6 +836,16 @@ class BaseDetectRound(BaseImproveRound):
                 continue
             tran = id_map.get(line_id)
             if tran is None:
+                continue
+            if sig_of and anchor is not None and anchor != sig_of.get(line_id):
+                # 锚点↔id 配对校验：锚点不属于该 id 的输入行 → 判定归属不可信
+                anchor_mismatch_count += 1
+                if quality is not None:
+                    quality["anchor_mismatch"] = quality.get("anchor_mismatch", 0) + 1
+                LOGGER.debug(
+                    f"{self._log_tag} 句子 {line_id} 输出行锚点不匹配"
+                    f"（期望 {sig_of.get(line_id)!r}，实际 {anchor!r}），丢弃"
+                )
                 continue
             reason = obj.get("reason")
             if isinstance(reason, str) and "\ufffd" in reason:
@@ -828,6 +876,11 @@ class BaseDetectRound(BaseImproveRound):
                 f"{self._log_tag} 句子 {line_id} 判定{self._issue_label}"
                 f"（reason={getattr(tran, self._marker_attr)}）"
             )
+        if anchor_mismatch_count:
+            LOGGER.info(
+                f"{self._log_tag} 本批拦截 {anchor_mismatch_count} 条锚点不匹配的输出行"
+                f"（id 与哈希锚点不配对，疑似串行），已丢弃"
+            )
         if hits:
             # 实时推送结果预览（前端翻译控制台"结果预览"，仅判定不产译文，展示命中标记与原因）
             self.push_result_preview(
@@ -845,7 +898,10 @@ class BaseDetectRound(BaseImproveRound):
         return hit_count, hit_count
 
     def _parse_confirm_response(
-        self, result_text: str, trans_list: CTransList
+        self,
+        result_text: str,
+        trans_list: CTransList,
+        sig_list: Optional[List[str]] = None,
     ) -> Tuple[int, int]:
         """解析复核轮全量判定（keep: true/false），应用确认/撤销。
 
@@ -853,10 +909,16 @@ class BaseDetectRound(BaseImproveRound):
         - keep: true：确认标记成立，保留（提供干净新 reason 时覆盖）；
         - keep: false：撤销标记（清空）；
         - 判定行缺失 / keep 值异常 / 乱码 reason：fail-safe 保留既有标记并告警。
+
+        sig_list 为本批输入行的哈希锚点：提供时对带锚点的输出行做锚点↔id 配对
+        校验，不匹配即疑似串行（确认/撤销挂错句）整行丢弃，该句按未回复走
+        fail-safe 保留既有标记。
         """
         id_map = {t.index: t for t in trans_list}
+        sig_of = self._build_sig_of(trans_list, sig_list)
         confirm_count = 0
         dismiss_count = 0
+        anchor_mismatch_count = 0
         confirmed = []
         dismissed = []
         missing = set(id_map)
@@ -864,8 +926,11 @@ class BaseDetectRound(BaseImproveRound):
             line = line.strip()
             if not line:
                 continue
+            anchor = None
             if "|" in line:
-                json_part = line.split("|", 1)[1].strip()
+                parts = line.split("|", 1)
+                anchor = parts[0].strip()
+                json_part = parts[1].strip()
             else:
                 json_part = line
             obj = decode_json_line_part(json_part)
@@ -878,10 +943,19 @@ class BaseDetectRound(BaseImproveRound):
                 # 模型回显输入行：不是复核结论（keep 缺失会落到下面的异常分支误报）。
                 # 行内带合法 keep 时按结论处理，避免回显行里夹着的撤销被一起丢掉
                 continue
-            missing.discard(line_id)
             tran = id_map.get(line_id)
             if tran is None:
                 continue
+            if sig_of and anchor is not None and anchor != sig_of.get(line_id):
+                # 锚点↔id 配对校验：锚点不属于该 id 的输入行 → 结论归属不可信，
+                # 整行丢弃且不计入已回复（该句按缺失走 fail-safe 保留既有标记）
+                anchor_mismatch_count += 1
+                LOGGER.debug(
+                    f"{self._log_tag} 句子 {line_id} 输出行锚点不匹配"
+                    f"（期望 {sig_of.get(line_id)!r}，实际 {anchor!r}），丢弃"
+                )
+                continue
+            missing.discard(line_id)
             keep = obj.get("keep")
             if keep is True:
                 reason = obj.get("reason")
@@ -932,6 +1006,11 @@ class BaseDetectRound(BaseImproveRound):
         else:
             # 0 结论也要推送，避免面板停留在上一批的陈旧内容
             self._push_no_hit_preview("本批复核无确认或撤销的命中句")
+        if anchor_mismatch_count:
+            LOGGER.info(
+                f"{self._log_tag} 本批拦截 {anchor_mismatch_count} 条锚点不匹配的输出行"
+                f"（id 与哈希锚点不配对，疑似串行），已丢弃"
+            )
         if missing:
             LOGGER.warning(
                 f"{self._log_tag} 本批 {len(missing)} 句未获得复核判定"

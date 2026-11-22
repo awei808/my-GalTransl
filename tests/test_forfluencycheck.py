@@ -448,7 +448,7 @@ class BatchTranslateTests(unittest.IsolatedAsyncioTestCase, _FluencyCheckTestBas
     async def test_only_rule_hits_are_sent_to_llm(self) -> None:
         # 两级流水线：干净句不产生任何 API 调用，只送初筛候选
         obj = self._make_obj(
-            {}, llm_resp='ab2|{"id": 2, "reason": "A:「达到高潮」→「高潮」(依据:轻动词冗余)"}'
+            {}, llm_resp='{"id": 2, "reason": "A:「达到高潮」→「高潮」(依据:轻动词冗余)"}'
         )
         seeds = [
             _trans(1, pre_dst=SEED_40_DST, post_src="种子40原文"),
@@ -486,9 +486,9 @@ class BatchTranslateTests(unittest.IsolatedAsyncioTestCase, _FluencyCheckTestBas
     async def test_marks_written_and_cleared_idempotently(self) -> None:
         resp = "\n".join(
             [
-                'ab1|{"id": 1, "reason": "A:「达到高潮」→「高潮」(依据:轻动词冗余)"}',
-                'cd2|{"id": 2, "reason": "B:「是不是正确的」→「正不正确」(依据:判断句冗赘)"}',
-                'ef3|{"id": 3, "reason": "C:「推向高潮」→「攀上高潮」(依据:人不能推向高潮)"}',
+                '{"id": 1, "reason": "A:「达到高潮」→「高潮」(依据:轻动词冗余)"}',
+                '{"id": 2, "reason": "B:「是不是正确的」→「正不正确」(依据:判断句冗赘)"}',
+                '{"id": 3, "reason": "C:「推向高潮」→「攀上高潮」(依据:人不能推向高潮)"}',
             ]
         )
         obj = self._make_obj({}, llm_resp=resp)
@@ -519,7 +519,7 @@ class BatchTranslateTests(unittest.IsolatedAsyncioTestCase, _FluencyCheckTestBas
 
     async def test_echo_response_retried_once_then_discarded(self) -> None:
         resp = "\n".join(
-            f'ab{i}|{{"id": {i}, "reason": "A:「达到高潮」→「高潮」(依据:冗余)"}}'
+            f'{{"id": {i}, "reason": "A:「达到高潮」→「高潮」(依据:冗余)"}}'
             for i in range(1, 7)
         )
         obj = self._make_obj({}, llm_resp=resp)
@@ -534,7 +534,7 @@ class BatchTranslateTests(unittest.IsolatedAsyncioTestCase, _FluencyCheckTestBas
         self.assertIn("重试后仍异常", obj._recorded_errors[0][2])
 
     async def test_no_reason_ratio_discards_batch(self) -> None:
-        resp = "\n".join(f'ab{i}|{{"id": {i}}}' for i in range(1, 7))
+        resp = "\n".join(f'{{"id": {i}}}' for i in range(1, 7))
         obj = self._make_obj({}, llm_resp=resp)
         trans_list = [_trans(i, pre_dst=SEED_217_DST) for i in range(1, 7)]
         with patch.object(
@@ -559,7 +559,7 @@ class ReviewRoundTests(unittest.IsolatedAsyncioTestCase, _FluencyCheckTestBase):
         )
 
     async def test_marked_sentence_without_rule_hit_still_reviewed(self) -> None:
-        obj = self._make_review_obj('ab1|{"id": 1, "keep": false}')
+        obj = self._make_review_obj('{"id": 1, "keep": false}')
         trans = _trans(1, pre_dst="她的手指微微颤抖着。")  # 不再命中规则
         trans.fluency_issue = "A:「达到高潮」→「高潮」(依据:轻动词冗余)"
         with patch.object(
@@ -575,7 +575,7 @@ class ReviewRoundTests(unittest.IsolatedAsyncioTestCase, _FluencyCheckTestBase):
 
     async def test_keep_true_keeps_marker(self) -> None:
         obj = self._make_review_obj(
-            'ab1|{"id": 1, "keep": true, "reason": "A:「达到高潮」→「高潮」(依据:轻动词冗余)"}'
+            '{"id": 1, "keep": true, "reason": "A:「达到高潮」→「高潮」(依据:轻动词冗余)"}'
         )
         trans = _trans(1, pre_dst=SEED_217_DST)
         trans.fluency_issue = "A:「达到高潮」→「高潮」(依据:轻动词冗余)"

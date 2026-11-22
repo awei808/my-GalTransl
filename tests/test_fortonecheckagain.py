@@ -285,7 +285,7 @@ class BatchTranslateGuardTests(unittest.IsolatedAsyncioTestCase, _ToneAgainTestB
     async def test_no_batch_metadata_rechecks_with_src_fallback(self) -> None:
         # 无批次元数据（无区间标注）→ 不再跳过：按原文口径复核，撤销仍生效
         obj = self._make_obj(
-            {}, batches=None, llm_resp='a1b|{"id": 1, "keep": false}'
+            {}, batches=None, llm_resp='{"id": 1, "keep": false}'
         )
         trans_list = [_trans(1, "译文", "词语色彩不一致")]
         result = await obj.batch_translate("f.json", "c.json", trans_list, 20)
@@ -300,7 +300,7 @@ class BatchTranslateGuardTests(unittest.IsolatedAsyncioTestCase, _ToneAgainTestB
         # 无标注时确认同样生效（保留标记；提供干净新 reason 时覆盖）
         obj = self._make_obj(
             {}, batches=None,
-            llm_resp='a1b|{"id": 1, "keep": true, "reason": "原文粗俗，译文过于文雅"}',
+            llm_resp='{"id": 1, "keep": true, "reason": "原文粗俗，译文过于文雅"}',
         )
         trans_list = [_trans(1, "译文", "词语色彩不一致")]
         await obj.batch_translate("f.json", "c.json", trans_list, 20)
@@ -310,7 +310,7 @@ class BatchTranslateGuardTests(unittest.IsolatedAsyncioTestCase, _ToneAgainTestB
         # 本批句子落在无标注区间（[50-60] 与句子 [1,2] 不相交）→ 回退原文口径复核
         obj = self._make_obj(
             {}, batches=[{"区间": [50, 60], "用词色彩": "口语"}],
-            llm_resp='a1b|{"id": 1, "keep": false}\nc2d|{"id": 2, "keep": false}',
+            llm_resp='{"id": 1, "keep": false}\n{"id": 2, "keep": false}',
         )
         trans_list = [
             _trans(1, "译文一", "词语色彩不一致"),
@@ -341,7 +341,7 @@ class BatchTranslateGuardTests(unittest.IsolatedAsyncioTestCase, _ToneAgainTestB
 
     async def test_fallback_summary_counts_dispatched_batches(self) -> None:
         # 无批次元数据 → 全部下发批次按原文口径复核，汇总批数 = 实际下发批数
-        obj = self._make_obj({}, batches=None, llm_resp='a1b|{"id": 1, "keep": false}')
+        obj = self._make_obj({}, batches=None, llm_resp='{"id": 1, "keep": false}')
         trans_list = [_trans(1, "译文", "词语色彩不一致")]
         with self.assertLogs("GalTransl", level="INFO") as cm:
             await obj.batch_translate("f.json", "c.json", trans_list, 20)
@@ -372,8 +372,8 @@ class BatchTranslateGuardTests(unittest.IsolatedAsyncioTestCase, _ToneAgainTestB
             {},
             batches=[{"区间": [1, 100], "用词色彩": "口语"}],
             llm_resp=(
-                'abc|{"id": 2, "keep": true, "reason": "标注口语活泼，译文过于书面"}\n'
-                'def|{"id": 3, "keep": false}'
+                '{"id": 2, "keep": true, "reason": "标注口语活泼，译文过于书面"}\n'
+                '{"id": 3, "keep": false}'
             ),
         )
         trans_list = [
