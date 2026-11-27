@@ -11,7 +11,7 @@ import json
 import os
 from http import HTTPStatus
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, urlparse
 
 from GalTransl import LOGGER, CACHE_FOLDERNAME
 from GalTransl.ConfigHelper import detect_config_file as _detect_config_file
@@ -21,16 +21,11 @@ from GalTransl.server_runtime import (
     _ConcurrentLimitError,
     _normalize_retran_terms,
     _parse_runtime_job_started_at_ns,
-    _safe_project_dir,
     backfill_fix_report_cache_paths,
     clear_runtime_notices,
-    decode_project_dir,
-    encode_project_dir,
     load_fix_report_file,
 )
 from GalTransl.server_config_schema import (
-    _deep_merge_defaults,
-    _get_default_config,
     _read_yaml_file,
     _write_yaml_file,
 )
@@ -48,16 +43,8 @@ from GalTransl.server_backend import _read_backend_profiles
 from GalTransl.server_scaffold import _workspace_root
 from GalTransl.Utils import resolve_filename_rel
 from GalTransl.server_cache import (
-    _REPLACE_FIELD_REJECTED_MSG,
     _append_engine_log,
-    _build_cache_tree,
-    _build_project_output,
-    _cache_entry_key,
     _collect_cache_files,
-    _entry_modified,
-    _fmt_indices,
-    _list_dir_entries,
-    _resolve_cache_h_ranges,
 )
 from GalTransl.server_jobs import JobRegistry
 

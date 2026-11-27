@@ -29,7 +29,6 @@ from GalTransl import ReviewAssist
 from GalTransl.Dictionary import parse_dict_line, DictRow, _COMMENT_PREFIXES
 from GalTransl.Service import JobSpec, JobState, create_job_state, run_job
 from GalTransl.Cache import CACHE_TEMP_SUFFIX
-from GalTransl.AppSettings import load_app_settings, save_app_settings
 from GalTransl.DefaultProjectConfig import DEFAULT_PROJECT_CONFIG_YAML
 from GalTransl.COpenAI import COpenAITokenPool
 from GalTransl.ConfigHelper import CProjectConfig
