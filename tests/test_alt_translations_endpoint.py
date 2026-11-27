@@ -201,6 +201,24 @@ class AltTranslationsEndpointTests(_Base):
         self.assertEqual(status, 200)
         self.assertEqual(body["total"], 1)
 
+    def test_scan_scope_matches_collect_cache_files(self) -> None:
+        # 枚举口径与 /problems、/progress、全量重检一致（_collect_cache_files）：
+        # 点开头目录（.snapshots 快照备份）、`_` 前缀示例/临时文件、
+        # pass1/pass2 元数据，即便内容形如条目列表也不进"查看备选"侧栏
+        init = self._init_project(f"alt_scope_{os.urandom(4).hex()}")
+        pdir = init["project_dir"]
+        entry = [{"index": 0, "name": "", "pre_src": "x", "post_src": "x",
+                  "pre_dst": "y", "alt_dst": "z", "trans_by": "model"}]
+        self._write_cache(pdir, "pass3_cache/demo.json", entry)
+        self._write_cache(pdir, ".snapshots/demo.json", entry)
+        self._write_cache(pdir, "_sample.json", entry)
+        self._write_cache(pdir, "pass1_cache/demo.meta.json", entry)
+        self._write_cache(pdir, "pass2_cache/demo.batch.json", entry)
+        status, body = self._req("GET", f"/api/projects/{init['project_id']}/alt-translations")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["total"], 1)
+        self.assertEqual([a["filename"] for a in body["alts"]], ["pass3_cache/demo.json"])
+
     def test_empty_project_returns_zero(self) -> None:
         init = self._init_project(f"alt_empty_{os.urandom(4).hex()}")
         status, body = self._req("GET", f"/api/projects/{init['project_id']}/alt-translations")

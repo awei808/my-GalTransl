@@ -4,6 +4,7 @@
 这些路由全部为**精确匹配**（无前缀兜底），故可在原函数的前缀兜底之后安全委托。
 
 由 server_handlers_project.route_project_api 调用，参数语义与前半段一致。
+返回「是否已处理」布尔值：False 时由调用方发送 404 兜底。
 """
 from __future__ import annotations
 
@@ -51,8 +52,13 @@ from GalTransl.server_jobs import JobRegistry
 
 def route_project_api_part2(
     handler: Any, registry: JobRegistry, project_dir: str, sub_path: str
-) -> None:
-    """route_project_api 后半段路由（精确匹配，无前缀兜底）。"""
+) -> bool:
+    """route_project_api 后半段路由（精确匹配，无前缀兜底）。
+
+    Returns:
+        是否已处理：命中任意分支即 True（含 405/4xx/5xx 与 SSE 等已发送的
+        错误/流式响应）；未匹配任何路由返回 False，404 由调用方兜底。
+    """
     if sub_path == "/progress":
         cache_dir = os.path.join(project_dir, CACHE_FOLDERNAME)
         total = 0
@@ -93,7 +99,7 @@ def route_project_api_part2(
             "failed": failed,
             "files": file_progress,
         })
-        return
+        return True
 
     # GET /api/projects/:id/runtime
     if sub_path == "/runtime":
@@ -169,29 +175,29 @@ def route_project_api_part2(
             "retransl_stats": progress_payload["retransl_stats"],
             "files": progress_payload["files"],
         })
-        return
+        return True
 
     # POST /api/projects/:id/runtime/notices/clear — 前端 toast 后清除一次性提示
     if sub_path == "/runtime/notices/clear":
         if handler.command != "POST":
             handler._send_json({"error": "method not allowed"}, status=HTTPStatus.METHOD_NOT_ALLOWED)
-            return
+            return True
         clear_runtime_notices(project_dir)
         handler._send_json({"success": True, "project_dir": project_dir})
-        return
+        return True
 
     # POST /api/projects/:id/stop
     if sub_path == "/stop":
         if handler.command != "POST":
             handler._send_json({"error": "method not allowed"}, status=HTTPStatus.METHOD_NOT_ALLOWED)
-            return
+            return True
         job = registry.request_project_stop(project_dir)
         if job is None:
             handler._send_json(
                 {"success": False, "project_dir": project_dir, "error": "no active job for project"},
                 status=HTTPStatus.CONFLICT,
             )
-            return
+            return True
         _append_engine_log(
             project_dir, f"[job] 收到停止翻译请求 project={project_dir}"
         )
@@ -202,18 +208,18 @@ def route_project_api_part2(
             "status": job.status,
             "message": "stop requested",
         })
-        return
+        return True
 
     # GET /api/projects/:id/dictionary
     if sub_path == "/dictionary":
         config_name = parse_qs(urlparse(handler.path).query).get("config", ["config.yaml"])[0]
         if not _is_safe_config_filename(config_name):
             handler._send_json({"error": "invalid config filename"}, status=HTTPStatus.BAD_REQUEST)
-            return
+            return True
         config_path = os.path.join(project_dir, config_name)
         if not os.path.isfile(config_path):
             handler._send_json({"error": f"config file not found: {config_name}"}, status=HTTPStatus.NOT_FOUND)
-            return
+            return True
         try:
             data = _read_yaml_file(config_path)
             dict_cfg = data.get("dictionary", {})
@@ -262,17 +268,17 @@ def route_project_api_part2(
             handler._send_json(result)
         except Exception as exc:
             handler._send_json({"error": f"failed to read dictionary config: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
-        return
+        return True
 
     # GET /api/projects/:id/dictionary/project
     if sub_path == "/dictionary/project":
         if handler.command != "GET":
             handler._send_json({"error": "method not allowed"}, status=HTTPStatus.METHOD_NOT_ALLOWED)
-            return
+            return True
         config_name = parse_qs(urlparse(handler.path).query).get("config", ["config.yaml"])[0]
         if not _is_safe_config_filename(config_name):
             handler._send_json({"error": "invalid config filename"}, status=HTTPStatus.BAD_REQUEST)
-            return
+            return True
         try:
             handler._send_json(_collect_project_dict_payload(project_dir, config_name))
         except FileNotFoundError as exc:
@@ -281,13 +287,13 @@ def route_project_api_part2(
             handler._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
         except Exception as exc:
             handler._send_json({"error": f"failed to load project dictionaries: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
-        return
+        return True
 
     # POST /api/projects/:id/dictionary/project/create
     if sub_path == "/dictionary/project/create":
         if handler.command != "POST":
             handler._send_json({"error": "method not allowed"}, status=HTTPStatus.METHOD_NOT_ALLOWED)
-            return
+            return True
         try:
             payload = handler._read_json_body()
             config_name = str(payload.get("config_file_name", "config.yaml") or "config.yaml")
@@ -296,16 +302,16 @@ def route_project_api_part2(
 
             if not _is_safe_config_filename(config_name):
                 handler._send_json({"error": "invalid config filename"}, status=HTTPStatus.BAD_REQUEST)
-                return
+                return True
 
             if not _is_safe_dict_filename(filename):
                 handler._send_json({"error": "invalid dictionary filename"}, status=HTTPStatus.BAD_REQUEST)
-                return
+                return True
 
             config_path = os.path.join(project_dir, config_name)
             if not os.path.isfile(config_path):
                 handler._send_json({"error": f"config file not found: {config_name}"}, status=HTTPStatus.NOT_FOUND)
-                return
+                return True
 
             data = _read_yaml_file(config_path)
             dict_cfg = data.get("dictionary", {})
@@ -332,13 +338,13 @@ def route_project_api_part2(
             handler._send_json({"error": "invalid json body"}, status=HTTPStatus.BAD_REQUEST)
         except Exception as exc:
             handler._send_json({"error": f"failed to create project dictionary file: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
-        return
+        return True
 
     # POST /api/projects/:id/dictionary/project/save
     if sub_path == "/dictionary/project/save":
         if handler.command != "POST":
             handler._send_json({"error": "method not allowed"}, status=HTTPStatus.METHOD_NOT_ALLOWED)
-            return
+            return True
         try:
             payload = handler._read_json_body()
             config_name = str(payload.get("config_file_name", "config.yaml") or "config.yaml")
@@ -347,21 +353,21 @@ def route_project_api_part2(
 
             if not _is_safe_config_filename(config_name):
                 handler._send_json({"error": "invalid config filename"}, status=HTTPStatus.BAD_REQUEST)
-                return
+                return True
 
             if DICT_PROJECT_MARKER not in file_key:
                 handler._send_json({"error": "file_key must be a project dictionary"}, status=HTTPStatus.BAD_REQUEST)
-                return
+                return True
 
             clean_name = file_key.replace(DICT_PROJECT_MARKER, "").strip()
             if not _is_safe_dict_filename(clean_name):
                 handler._send_json({"error": "invalid dictionary filename"}, status=HTTPStatus.BAD_REQUEST)
-                return
+                return True
 
             config_path = os.path.join(project_dir, config_name)
             if not os.path.isfile(config_path):
                 handler._send_json({"error": f"config file not found: {config_name}"}, status=HTTPStatus.NOT_FOUND)
-                return
+                return True
 
             data = _read_yaml_file(config_path)
             dict_cfg = data.get("dictionary", {})
@@ -372,7 +378,7 @@ def route_project_api_part2(
             listed.update(str(x) for x in dict_cfg.get("forbiddenDictNonH", []))
             if file_key not in listed:
                 handler._send_json({"error": "dictionary file is not configured in project dictionary lists"}, status=HTTPStatus.BAD_REQUEST)
-                return
+                return True
 
             file_path = os.path.join(project_dir, clean_name)
             with open(file_path, "w", encoding="utf-8") as f:
@@ -382,13 +388,13 @@ def route_project_api_part2(
             handler._send_json({"error": "invalid json body"}, status=HTTPStatus.BAD_REQUEST)
         except Exception as exc:
             handler._send_json({"error": f"failed to save project dictionary file: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
-        return
+        return True
 
     # POST /api/projects/:id/dictionary/project/delete
     if sub_path == "/dictionary/project/delete":
         if handler.command != "POST":
             handler._send_json({"error": "method not allowed"}, status=HTTPStatus.METHOD_NOT_ALLOWED)
-            return
+            return True
         try:
             payload = handler._read_json_body()
             config_name = str(payload.get("config_file_name", "config.yaml") or "config.yaml")
@@ -397,21 +403,21 @@ def route_project_api_part2(
 
             if not _is_safe_config_filename(config_name):
                 handler._send_json({"error": "invalid config filename"}, status=HTTPStatus.BAD_REQUEST)
-                return
+                return True
 
             if DICT_PROJECT_MARKER not in file_key:
                 handler._send_json({"error": "file_key must be a project dictionary"}, status=HTTPStatus.BAD_REQUEST)
-                return
+                return True
 
             clean_name = file_key.replace(DICT_PROJECT_MARKER, "").strip()
             if not _is_safe_dict_filename(clean_name):
                 handler._send_json({"error": "invalid dictionary filename"}, status=HTTPStatus.BAD_REQUEST)
-                return
+                return True
 
             config_path = os.path.join(project_dir, config_name)
             if not os.path.isfile(config_path):
                 handler._send_json({"error": f"config file not found: {config_name}"}, status=HTTPStatus.NOT_FOUND)
-                return
+                return True
 
             data = _read_yaml_file(config_path)
             dict_cfg = data.get("dictionary", {})
@@ -431,7 +437,7 @@ def route_project_api_part2(
             handler._send_json({"error": "invalid json body"}, status=HTTPStatus.BAD_REQUEST)
         except Exception as exc:
             handler._send_json({"error": f"failed to delete project dictionary file: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
-        return
+        return True
 
     # GET /api/projects/:id/name-table
     if sub_path == "/name-table":
@@ -458,7 +464,7 @@ def route_project_api_part2(
                                 dst_idx = header.index("CN_Name")
                             except ValueError:
                                 handler._send_json({"error": "CSV缺少 SRC_Name/DST_Name (或旧版 JP_Name/CN_Name) 列"}, status=HTTPStatus.BAD_REQUEST)
-                                return
+                                return True
                         count_idx = header.index("Count") if "Count" in header else -1
                         for row in reader:
                             if len(row) > max(src_idx, dst_idx):
@@ -469,7 +475,7 @@ def route_project_api_part2(
                                 })
             except Exception as exc:
                 handler._send_json({"error": f"读取CSV人名表失败: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
-                return
+                return True
         elif os.path.isfile(xlsx_path):
             source_file = "name替换表.xlsx"
             try:
@@ -486,7 +492,7 @@ def route_project_api_part2(
                         dst_idx = header.index("CN_Name")
                     except ValueError:
                         handler._send_json({"error": "XLSX缺少 SRC_Name/DST_Name (或旧版 JP_Name/CN_Name) 列"}, status=HTTPStatus.BAD_REQUEST)
-                        return
+                        return True
                 count_idx = header.index("Count") if "Count" in header else -1
                 for row in sheet.iter_rows(min_row=2):
                     src_val = row[src_idx].value if src_idx < len(row) else None
@@ -500,20 +506,20 @@ def route_project_api_part2(
                         })
             except Exception as exc:
                 handler._send_json({"error": f"读取XLSX人名表失败: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
-                return
+                return True
 
         handler._send_json({
             "project_dir": project_dir,
             "source_file": source_file,
             "names": names,
         })
-        return
+        return True
 
     # POST /api/projects/:id/name-table/generate
     if sub_path == "/name-table/generate":
         if handler.command != "POST":
             handler._send_json({"error": "method not allowed"}, status=HTTPStatus.METHOD_NOT_ALLOWED)
-            return
+            return True
         # Generate name table by reusing the full pipeline for correct speaker name extraction
         try:
             config_name = parse_qs(urlparse(handler.path).query).get("config", ["config.yaml"])[0]
@@ -532,13 +538,13 @@ def route_project_api_part2(
             handler._send_json({"error": str(exc)}, status=HTTPStatus.CONFLICT)
         except Exception as exc:
             handler._send_json({"error": f"生成人名表失败: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
-        return
+        return True
 
     # POST /api/projects/:id/name-table/ai-translate  (SSE streaming)
     if sub_path == "/name-table/ai-translate":
         if handler.command != "POST":
             handler._send_json({"error": "method not allowed"}, status=HTTPStatus.METHOD_NOT_ALLOWED)
-            return
+            return True
         try:
             payload = handler._read_json_body()
             backend_profile = str(payload.get("backend_profile", "")).strip()
@@ -546,7 +552,7 @@ def route_project_api_part2(
             untranslated = payload.get("names", [])
             if not isinstance(untranslated, list) or not untranslated:
                 handler._send_json({"error": "names must be a non-empty array"}, status=HTTPStatus.BAD_REQUEST)
-                return
+                return True
 
             oai_section = None
             if isinstance(backend_profile_data, dict) and backend_profile_data:
@@ -562,7 +568,7 @@ def route_project_api_part2(
                         oai_section = candidate
                 elif backend_profile:
                     handler._send_json({"error": f"API 配置 '{backend_profile}' 不存在"}, status=HTTPStatus.NOT_FOUND)
-                    return
+                    return True
                 else:
                     for _pname, _pconf in profiles.items():
                         if "OpenAI-Compatible" in _pconf and isinstance(_pconf["OpenAI-Compatible"], dict):
@@ -571,12 +577,12 @@ def route_project_api_part2(
 
             if not oai_section:
                 handler._send_json({"error": "未找到可用的 OpenAI 兼容 API 配置，请先在「API 配置」页添加"}, status=HTTPStatus.BAD_REQUEST)
-                return
+                return True
 
             tokens = oai_section.get("tokens", [])
             if not tokens:
                 handler._send_json({"error": "API 配置中没有 API token"}, status=HTTPStatus.BAD_REQUEST)
-                return
+                return True
 
             token_entry = tokens[0]
             api_key = token_entry.get("token", "")
@@ -586,7 +592,7 @@ def route_project_api_part2(
 
             if not api_key or "-example-" in api_key:
                 handler._send_json({"error": "API 配置中的 API token 无效"}, status=HTTPStatus.BAD_REQUEST)
-                return
+                return True
 
             import re as _re
             if endpoint.endswith("/chat/completions"):
@@ -600,7 +606,7 @@ def route_project_api_part2(
             src_names = [str(n.get("src_name", "")) for n in untranslated if str(n.get("src_name", "")).strip()]
             if not src_names:
                 handler._send_json({"error": "没有需要翻译的人名"}, status=HTTPStatus.BAD_REQUEST)
-                return
+                return True
 
             # --- SSE streaming response ---
             handler.send_response(HTTPStatus.OK)
@@ -689,20 +695,20 @@ def route_project_api_part2(
                 handler.wfile.flush()
             except Exception:
                 pass
-        return
+        return True
 
     # POST /api/projects/:id/name-table/save
     if sub_path == "/name-table/save":
         if handler.command != "POST":
             handler._send_json({"error": "method not allowed"}, status=HTTPStatus.METHOD_NOT_ALLOWED)
-            return
+            return True
         try:
             from GalTransl.Name import write_name_table_csv
             payload = handler._read_json_body()
             names = payload.get("names", [])
             if not isinstance(names, list):
                 handler._send_json({"error": "names must be an array"}, status=HTTPStatus.BAD_REQUEST)
-                return
+                return True
             # Build name_counter and dst_names from the posted data
             name_counter: dict[str, int] = {}
             dst_names: dict[str, str] = {}
@@ -721,14 +727,14 @@ def route_project_api_part2(
             handler._send_json({"error": "invalid json body"}, status=HTTPStatus.BAD_REQUEST)
         except Exception as exc:
             handler._send_json({"error": f"保存人名表失败: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
-        return
+        return True
 
     # GET /api/projects/:id/name-dict
     if sub_path == "/name-dict":
         # Return the name replacement dict (SRC→DST) for UI pill display
         name_dict = _load_project_name_dict(project_dir)
         handler._send_json({"project_dir": project_dir, "name_dict": name_dict})
-        return
+        return True
 
     # GET /api/projects/:id/problems
     if sub_path == "/problems":
@@ -776,7 +782,7 @@ def route_project_api_part2(
             for rel in _collect_cache_files(cache_dir):
                 _collect(rel)
         handler._send_json({"project_dir": project_dir, "problems": all_problems, "total": len(all_problems)})
-        return
+        return True
 
     # GET /api/projects/:id/alt-translations
     # 列出所有 alt_dst（备选译文）非空的缓存条目，供前端"查看备选"侧边栏使用。
@@ -823,15 +829,13 @@ def route_project_api_part2(
                 # 文件名 NFKC 兜底（agent 可能传半角写法）；未命中保持原值
                 _collect_alt(resolve_filename_rel(cache_dir, norm) or norm)
         elif os.path.isdir(cache_dir):
-            for root, _dirs, files in os.walk(cache_dir):
-                for name in sorted(files):
-                    if name.endswith(".json"):
-                        fp = os.path.join(root, name)
-                        rel = os.path.relpath(fp, cache_dir).replace("\\", "/")
-                        _collect_alt(rel)
+            # 缓存文件枚举统一走 _collect_cache_files：与 /problems、/progress、全量重检同口径
+            # （跳过点开头目录如 .snapshots、元数据与示例文件）
+            for rel in _collect_cache_files(cache_dir):
+                _collect_alt(rel)
         LOGGER.debug(f"alt-translations: 扫描 {scanned} 个缓存文件，命中 {len(all_alts)} 条备选译文")
         handler._send_json({"project_dir": project_dir, "alts": all_alts, "total": len(all_alts)})
-        return
+        return True
 
     # GET /api/projects/:id/fix-report
     # 本次任务修复/改进报告（按文件分组）：RuntimeRegistry 优先，回退读
@@ -855,7 +859,7 @@ def route_project_api_part2(
                 "files": [],
             }
         handler._send_json({"project_dir": project_dir, "exists": exists, **report})
-        return
+        return True
 
     # GET /api/projects/:id/logs?source=engine|frontend
     # source 默认 engine 以保持向后兼容；engine 读项目级 GalTransl.log，
@@ -868,7 +872,7 @@ def route_project_api_part2(
                 {"error": f"unsupported log source: {source}"},
                 status=HTTPStatus.BAD_REQUEST,
             )
-            return
+            return True
         # tail 校验前置：非法/负数直接 400（与日志文件是否存在无关）
         tail_raw = query.get("tail", ["2000"])[0]
         try:
@@ -878,13 +882,13 @@ def route_project_api_part2(
                 {"error": f"invalid tail parameter: {tail_raw}"},
                 status=HTTPStatus.BAD_REQUEST,
             )
-            return
+            return True
         if tail < 0:
             handler._send_json(
                 {"error": f"tail must be non-negative: {tail}"},
                 status=HTTPStatus.BAD_REQUEST,
             )
-            return
+            return True
         if source == "engine":
             log_path = os.path.join(project_dir, "GalTransl.log")
         else:
@@ -895,7 +899,7 @@ def route_project_api_part2(
             handler._send_json(
                 {"project_dir": project_dir, "source": source, "exists": False, "lines": []}
             )
-            return
+            return True
         try:
             with open(log_path, "r", encoding="utf-8", errors="replace") as f:
                 lines = f.read().splitlines()
@@ -910,6 +914,7 @@ def route_project_api_part2(
             })
         except Exception as exc:
             handler._send_json({"error": f"failed to read log: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
-        return
+        return True
 
-    handler._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
+    # 未匹配任何路由：不发响应，交由调用方统一发送 404 兜底
+    return False

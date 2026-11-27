@@ -1503,6 +1503,7 @@ def route_project_api(handler: Any, registry: JobRegistry, project_id: str, sub_
             return
 
     # GET /api/projects/:id/progress
-    # 后半段路由（精确匹配，无前缀兜底）委托到 server_handlers_project2
-    route_project_api_part2(handler, registry, project_dir, sub_path)
-    handler._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
+    # 后半段路由（精确匹配，无前缀兜底）委托到 server_handlers_project2；
+    # 返回是否已处理，未命中时由此处统一发送 404 兜底
+    if not route_project_api_part2(handler, registry, project_dir, sub_path):
+        handler._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
