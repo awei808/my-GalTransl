@@ -381,6 +381,10 @@ def do_post(handler: Any, registry: JobRegistry) -> None:
             handler._send_json({"models": unique_models, "url": url})
         except json.JSONDecodeError:
             handler._send_json({"error": "invalid json body"}, status=HTTPStatus.BAD_REQUEST)
+        except (ValueError, TypeError) as exc:
+            # 载荷值非法（如 timeout="abc"）归 400；上游探测失败已在上方分支回 502。
+            # JSONDecodeError 是 ValueError 子类，已被上一分支先行接管
+            handler._send_json({"error": f"invalid payload: {exc}"}, status=HTTPStatus.BAD_REQUEST)
         except Exception as exc:
             handler._send_json({"error": f"failed to fetch models: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
         return
@@ -513,6 +517,10 @@ def do_put(handler: Any, registry: JobRegistry) -> None:
             handler._send_json(settings)
         except json.JSONDecodeError:
             handler._send_json({"error": "invalid json body"}, status=HTTPStatus.BAD_REQUEST)
+        except (ValueError, TypeError, KeyError) as exc:
+            # 载荷值非法（如 maxConcurrentJobs="abc"）归 400；落盘 OSError 仍走下方 500。
+            # JSONDecodeError 是 ValueError 子类，已被上一分支先行接管
+            handler._send_json({"error": f"invalid settings payload: {exc}"}, status=HTTPStatus.BAD_REQUEST)
         except Exception as exc:
             handler._send_json({"error": f"failed to write app settings: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
         return
@@ -537,6 +545,10 @@ def do_put(handler: Any, registry: JobRegistry) -> None:
             handler._send_json({"success": True, "name": profile_name})
         except json.JSONDecodeError:
             handler._send_json({"error": "invalid json body"}, status=HTTPStatus.BAD_REQUEST)
+        except (ValueError, TypeError) as exc:
+            # 非对象 JSON 体（如 []）在 _read_json_body 抛 ValueError，归 400 而非兜底 500。
+            # JSONDecodeError 是 ValueError 子类，已被上一分支先行接管
+            handler._send_json({"error": f"invalid profile payload: {exc}"}, status=HTTPStatus.BAD_REQUEST)
         except Exception as exc:
             handler._send_json({"error": f"failed to write profile: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
         return
@@ -559,6 +571,11 @@ def do_put(handler: Any, registry: JobRegistry) -> None:
             config_name = payload.get("config_file_name", "config.yaml")
             if config_data is None:
                 handler._send_json({"error": "config field is required"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            if not isinstance(config_data, dict):
+                # _write_yaml_file 按 yaml.safe_dump(dict) 落盘：非映射值（如字符串）
+                # 会把 config.yaml 写成标量/序列，破坏后续项目加载，归 400
+                handler._send_json({"error": "config must be an object"}, status=HTTPStatus.BAD_REQUEST)
                 return
             config_path = os.path.join(project_dir, config_name)
             if not os.path.isfile(config_path):
@@ -586,6 +603,11 @@ def do_put(handler: Any, registry: JobRegistry) -> None:
             handler._send_json({"success": True, "project_dir": project_dir, "config_file_name": config_name})
         except json.JSONDecodeError:
             handler._send_json({"error": "invalid json body"}, status=HTTPStatus.BAD_REQUEST)
+        except (ValueError, TypeError) as exc:
+            # 非对象 JSON 体（如 []）在 _read_json_body 抛 ValueError，config_file_name
+            # 非字符串等载荷值非法同理，归 400；落盘 OSError 仍走下方 500。
+            # JSONDecodeError 是 ValueError 子类，已被上一分支先行接管
+            handler._send_json({"error": f"invalid config payload: {exc}"}, status=HTTPStatus.BAD_REQUEST)
         except Exception as exc:
             handler._send_json({"error": f"failed to write config: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
         return
@@ -605,13 +627,22 @@ def do_delete(handler: Any) -> None:
         if not profile_name:
             handler._send_json({"error": "profile name is required"}, status=HTTPStatus.BAD_REQUEST)
             return
-        data = _read_backend_profiles()
-        profiles = data.get("profiles", {})
-        if profile_name not in profiles:
-            handler._send_json({"error": f"profile not found: {profile_name}"}, status=HTTPStatus.NOT_FOUND)
+        try:
+            data = _read_backend_profiles()
+            profiles = data.get("profiles", {})
+            if profile_name not in profiles:
+                handler._send_json({"error": f"profile not found: {profile_name}"}, status=HTTPStatus.NOT_FOUND)
+                return
+            del data["profiles"][profile_name]
+            _write_backend_profiles(data)
+        except Exception as exc:
+            # 读盘/写盘失败是服务端问题：必须回 500 JSON，不能让异常冲出 handler
+            # 导致客户端收不到任何 HTTP 响应
+            handler._send_json(
+                {"error": f"failed to delete profile: {exc}"},
+                status=HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
             return
-        del data["profiles"][profile_name]
-        _write_backend_profiles(data)
         handler._send_json({"success": True, "name": profile_name})
         return
 

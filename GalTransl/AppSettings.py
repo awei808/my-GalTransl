@@ -67,17 +67,25 @@ def _normalize_disabled_tools(value: Any) -> list[str]:
     return list(seen)
 
 
+def _default_settings_copy() -> dict[str, Any]:
+    """默认设置的独立副本：dict 浅拷贝不复制 list 值，需为 list 字段新建列表。"""
+    return {
+        key: list(value) if isinstance(value, list) else value
+        for key, value in DEFAULT_APP_SETTINGS.items()
+    }
+
+
 def load_app_settings() -> dict[str, Any]:
     if not os.path.isfile(_SETTINGS_PATH):
-        return dict(DEFAULT_APP_SETTINGS)
+        return _default_settings_copy()
     try:
         with open(_SETTINGS_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict):
-            return dict(DEFAULT_APP_SETTINGS)
+            return _default_settings_copy()
         return _normalize_settings(data)
     except Exception:
-        return dict(DEFAULT_APP_SETTINGS)
+        return _default_settings_copy()
 
 
 def _fmt_setting_value(value: Any) -> str:
