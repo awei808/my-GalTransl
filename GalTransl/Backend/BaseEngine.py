@@ -833,6 +833,31 @@ class BaseEngine:
         status = getattr(error, "status_code", None)
         return isinstance(status, int) and status >= 500
 
+    # 「输入超出模型上下文上限」的错误消息特征（小写包含匹配）
+    _CONTEXT_LIMIT_MARKERS = (
+        "input exceeds the context limit",  # 实测（400: Input exceeds the context limit）
+        "context_length_exceeded",  # OpenAI 错误码
+        "maximum context length",  # OpenAI/Azure 常见表述
+        "context length exceeded",  # Anthropic/Gemini 等价表述
+    )
+
+    @staticmethod
+    def _is_context_limit_error(error: BaseException) -> bool:
+        """是否为「输入超出上下文上限」的确定性 400 错误（重试无法恢复）。
+
+        口径保守：HTTP 状态必须为 400，且错误消息命中上下文超限特征；
+        普通 400（参数/权限/内容策略等）不命中，维持原有重试路径。
+        """
+        status = getattr(error, "status_code", None)
+        if not isinstance(status, int):
+            status = getattr(getattr(error, "response", None), "status_code", None)
+        if status != 400:
+            return False
+        text = str(error).lower()
+        if not text:
+            return False
+        return any(marker in text for marker in BaseEngine._CONTEXT_LIMIT_MARKERS)
+
     async def _recycle_failed_client(
         self, failed_client: AsyncOpenAI, token: COpenAIToken
     ) -> Optional[AsyncOpenAI]:
@@ -1639,7 +1664,9 @@ class BaseEngine:
 
                 # Create the API call as a task so we can cancel it if
                 # the user requests a stop while the request is in-flight.
-                LOGGER.info(f"[api] apiTimeout={self.api_timeout}s（流式分片间隔超时）")
+                # 仅本次调用首轮打印，重试轮不再逐次刷屏
+                if api_try_count == base_try_count:
+                    LOGGER.info(f"[api] apiTimeout={self.api_timeout}s（流式分片间隔超时）")
                 # 按服务商生成思考参数（未配置时返回空体，向后兼容）
                 extra_body, thinking_effort, thinking_on = self._build_thinking_params(
                     token.model_name
@@ -1910,6 +1937,36 @@ class BaseEngine:
                         self._failed_requests += 1
                 # 错误率超阈值时终止整个翻译流程
                 self._check_error_rate_quota()
+
+                # 400 + 上下文超限：输入确定性超过模型上限，重试必然复现，
+                # 在进入通用退避重试前短路，直接失败并给出可读原因
+                if BaseEngine._is_context_limit_error(e):
+                    _fname_tag = (
+                        f"[{file_name}]" if file_name and file_name[:1] != "[" else file_name
+                    )
+                    if _call_trace:
+                        _lat = (time.monotonic() - _wall_started) * 1000
+                        api_logger.record(
+                            _call_trace, status="failed", latency_ms=_lat,
+                            retry_count=api_attempts + 1, error=(str(e) or "")[:2000],
+                        )
+                    _msg = (
+                        "输入内容超出模型上下文上限（400: context limit），"
+                        "重试无法恢复；请调大 maxInputChars 或分文件发送后重试"
+                    )
+                    LOGGER.error(f"[{self.eng_type}]{_fname_tag} {_msg}")
+                    self._record_runtime_error(
+                        kind="api",
+                        message=_msg,
+                        filename=file_name,
+                        model=getattr(token, "model_name", "") or None,
+                        level="error",
+                        retry_count=api_attempts + 1,
+                    )
+                    raise RuntimeError(
+                        f"ask_chatbot 直接失败（输入超出模型上下文上限，重试无法恢复；"
+                        f"请调大 maxInputChars 或分文件发送）: {type(e).__name__}: {e}"
+                    ) from e
 
                 # 连续传输错误计数：达到阈值重建该客户端（全新连接池）后再重试；
                 # 放在熔断检查之后，任务被熔断终止时不必白建客户端。
