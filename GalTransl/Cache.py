@@ -562,7 +562,7 @@ async def get_transCache_from_json(
             # 重试失败的
             if retry_failed and "(Failed)" in _cache_get(cache_dict[cache_key], "pre_dst"):
                 if (
-                    no_proofread or "Fail" in cache_dict[cache_key]["proofread_by"]
+                    no_proofread or "Fail" in _cache_get(cache_dict[cache_key], "proofread_by", "")
                 ):  # 且未校对
                     translist_unhit.append(tran)
                     LOGGER.debug(f"[cache]Failed translation: {line_now}")
