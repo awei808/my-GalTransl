@@ -67,6 +67,56 @@ export type {
   KeyEventLike,
 } from "./reviewKeymap";
 
+// ── 打开文件 → 校对模式分类判定（纯函数，模块级以便测试直接导入） ──
+// 缓存目录分工（见 CLAUDE.md / GalTransl.__init__）：
+//   pass0_cache/route_analysis → {路线名}.json （路线分析分片，单对象）
+//   pass0_cache → PlotRouteMap.json （剧情路线图）/ GlobalPrompt.json（全局提示词，单对象）
+//   pass1_cache → *.meta.json       （per-file 文件级元数据）
+//   pass2_cache → *.batch.json      （per-file 批次级元数据）
+//   pass3_cache → *.txt.json        （翻译缓存，CacheEntry 数组）
+export type ReviewMode = "translate" | "metadata" | "blocked";
+export function modeInfoOf(path: string | null | undefined): {
+  mode: ReviewMode;
+  metaType: MetadataType;
+  sourceFile: string;
+} {
+  if (!path) return { mode: "translate", metaType: "filemeta", sourceFile: "" };
+  const norm = path.replace(/\\/g, "/");
+  const base = norm.split("/").pop() ?? "";
+  // 程序内部产物目录（与后端 _METADATA_REL_PREFIXES 同口径，GalTransl/server_cache.py）：
+  //   gendic_cache → GenDic 断点分片 {mode}-b{n}.json（{schema,fingerprint,entries} 单对象）
+  //   aftertrans_cache → 阶段 8 断点标记 {文件名}[.{group}].json（{fingerprint,finished_at} 单对象）
+  //   fix_report → 修复报告 latest.json（dict 形状程序产物）
+  // 均为 dict 形状单对象 JSON：按 CacheEntry 数组解析会在 snapshotKey 的 list.map 抛 TypeError，
+  // 也不属于任何现有元数据编辑器（metaType 仅五种）——判 blocked，由加载分派 effect 拦截进入。
+  // 用首段目录精确匹配而非 includes：防止 pass3 子目录重名（如 pass3_cache/sub/gendic_cache/x.json）误判
+  const topDir = norm.split("/")[0];
+  if (topDir === "gendic_cache" || topDir === "aftertrans_cache" || topDir === "fix_report") {
+    return { mode: "blocked", metaType: "filemeta", sourceFile: "" };
+  }
+  // 路线分析分片：先于 pass0 通用判定，从 {路线名}.json 提取路线名
+  if (norm.includes("pass0_cache/route_analysis/")) {
+    const src = base.replace(/\.json$/, "");
+    return { mode: "metadata", metaType: "routeanalysis", sourceFile: src };
+  }
+  if (norm.includes("pass0_cache/")) {
+    // PlotRouteMap.json 为剧情路线图（mermaid 专用编辑器）；GlobalPrompt.json 仍走 globalprompt
+    if (norm.endsWith("PlotRouteMap.json"))
+      return { mode: "metadata", metaType: "plotroute", sourceFile: "" };
+    return { mode: "metadata", metaType: "globalprompt", sourceFile: "" };
+  }
+  if (norm.includes("pass1_cache/")) {
+    // 从 {filename}.meta.json 提取源文件名
+    const src = base.replace(/\.meta\.json$/, "");
+    return { mode: "metadata", metaType: "filemeta", sourceFile: src };
+  }
+  if (norm.includes("pass2_cache/")) {
+    const src = base.replace(/\.batch\.json$/, "");
+    return { mode: "metadata", metaType: "batchmeta", sourceFile: src };
+  }
+  return { mode: "translate", metaType: "filemeta", sourceFile: "" };
+}
+
 export function ReviewPage() {
   const [entries, setEntries] = createSignal<CacheEntry[]>([]);
   const [loading, setLoading] = createSignal(false);
@@ -86,44 +136,7 @@ export function ReviewPage() {
     }
   });
 
-  // ── 模式由打开文件所在的缓存子目录隐式决定，无需手动切换 ──
-  // 缓存目录分工（见 CLAUDE.md / GalTransl.__init__）：
-  //   pass0_cache/route_analysis → {路线名}.json （路线分析分片，单对象）
-  //   pass0_cache → PlotRouteMap.json （剧情路线图）/ GlobalPrompt.json（全局提示词，单对象）
-  //   pass1_cache → *.meta.json       （per-file 文件级元数据）
-  //   pass2_cache → *.batch.json      （per-file 批次级元数据）
-  //   pass3_cache → *.txt.json        （翻译缓存，CacheEntry 数组）
-  type ReviewMode = "translate" | "metadata";
-  function modeInfoOf(path: string | null | undefined): {
-    mode: ReviewMode;
-    metaType: MetadataType;
-    sourceFile: string;
-  } {
-    if (!path) return { mode: "translate", metaType: "filemeta", sourceFile: "" };
-    const norm = path.replace(/\\/g, "/");
-    const base = norm.split("/").pop() ?? "";
-    // 路线分析分片：先于 pass0 通用判定，从 {路线名}.json 提取路线名
-    if (norm.includes("pass0_cache/route_analysis/")) {
-      const src = base.replace(/\.json$/, "");
-      return { mode: "metadata", metaType: "routeanalysis", sourceFile: src };
-    }
-    if (norm.includes("pass0_cache/")) {
-      // PlotRouteMap.json 为剧情路线图（mermaid 专用编辑器）；GlobalPrompt.json 仍走 globalprompt
-      if (norm.endsWith("PlotRouteMap.json"))
-        return { mode: "metadata", metaType: "plotroute", sourceFile: "" };
-      return { mode: "metadata", metaType: "globalprompt", sourceFile: "" };
-    }
-    if (norm.includes("pass1_cache/")) {
-      // 从 {filename}.meta.json 提取源文件名
-      const src = base.replace(/\.meta\.json$/, "");
-      return { mode: "metadata", metaType: "filemeta", sourceFile: src };
-    }
-    if (norm.includes("pass2_cache/")) {
-      const src = base.replace(/\.batch\.json$/, "");
-      return { mode: "metadata", metaType: "batchmeta", sourceFile: src };
-    }
-    return { mode: "translate", metaType: "filemeta", sourceFile: "" };
-  }
+  // ── 模式由打开文件所在的缓存子目录隐式决定，无需手动切换（分类判定见模块级 modeInfoOf） ──
   const reviewMode = createMemo<ReviewMode>(() => modeInfoOf(appState.activeFilePath).mode);
   const metaType = createMemo<MetadataType>(() => modeInfoOf(appState.activeFilePath).metaType);
   const metaSourceFile = createMemo(() => modeInfoOf(appState.activeFilePath).sourceFile);
@@ -889,6 +902,8 @@ export function ReviewPage() {
       .catch(() => setNameDict({}));
   });
 
+  // 最近一次可打开的文件路径：程序产物文件（mode=blocked）被拦截进入时还原到此路径
+  let lastOpenablePath: string | null = null;
   createEffect(() => {
     const pid = appState.activeProjectId;
     const file = appState.activeFilePath;
@@ -898,32 +913,26 @@ export function ReviewPage() {
       setTotalCount(0);
       setPage(0);
       clearUndo();
+      lastOpenablePath = null;
       return;
     }
+    const mode = modeInfoOf(file).mode;
+    if (mode === "blocked") {
+      // 程序内部产物（gendic/aftertrans 断点缓存、fix_report 修复报告）：单对象 JSON 无法按
+      // CacheEntry 数组解析，也没有对应元数据编辑器——拦截进入，还原上一个可打开文件并提示。
+      // 同一 flush 内还原完成，不会闪现中间态；还原到 null 时回到未选中空态
+      toast.warning("该文件是流水线内部产物（断点/报告缓存），不支持在校对页打开");
+      setAppState("activeFilePath", lastOpenablePath);
+      return;
+    }
+    lastOpenablePath = file;
     // 目标为 translate 文件：完整切换流程（离开确认 + 加载）
-    if (modeInfoOf(file).mode === "translate") {
+    if (mode === "translate") {
       void runSwitch(pid);
     } else {
       // 目标为 metadata 文件：仅做“离开当前 dirty translate 文件”确认（加载交给 metadata effect）
       void leaveConfirm(pid);
     }
-  });
-
-  // 缓存监控：仅对译文缓存文件做外部大小变化刷新；元数据文件不经过 loadFile（fetchCacheFile 是译文缓存专用，
-  // 且 metadata 的外部刷新已由 metadata effect 的 cacheVersion 追踪处理）
-  createEffect(() => {
-    const v = appState.cacheVersion;
-    const pid = appState.activeProjectId;
-    const file = appState.activeFilePath;
-    // 翻译校对界面完全禁用自动重载：避免保存后后端广播触发整表 loadFile 造成闪烁（改由手动「刷新」按钮）
-    if (reviewMode() === "translate") return;
-    if (!pid || !file) return;
-    if (v === 0) return; // 初始进入由上方加载 effect 处理
-    // 本地有未保存修改时跳过自动刷新，避免覆盖乐观删除/编辑或复活已删条目
-    if (appState.dirtyFiles.includes(file)) return;
-    // 元数据文件不通过 loadFile 刷新（错误语义会拉取 metadata 作为缓存解析）
-    if (modeInfoOf(file).mode !== "translate") return;
-    loadFile(pid, file);
   });
 
   // 查找替换侧边栏纯前端替换请求（文件内全部替换 / 替换单个）：只改当前打开文件的内存 entries
@@ -1922,8 +1931,8 @@ export function ReviewPage() {
           </Show>
         </Show>
 
-        {/* 翻译校对模式 */}
-        <Show when={reviewMode() !== "metadata"}>
+        {/* 翻译校对模式（blocked 模式不渲染任何列表：程序产物文件被分派 effect 拦截，还原仅在拦截 flush 内瞬态存在） */}
+        <Show when={reviewMode() === "translate"}>
         <Show when={!loading()} fallback={<p class="review-placeholder">加载中…</p>}>
           <Show
             when={filteredEntries().length > 0}
