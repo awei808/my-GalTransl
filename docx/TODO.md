@@ -4,11 +4,6 @@
 
 # 存在但不急着修复的bug
 
-- **子目录输入文件的批次元数据键口径不一致（basename vs 扁平化路径）**
-  - 位置：写入侧 `GalTransl/Frontend/llm_runtime.py` 的 `_run_meta_worker_pool`（按 basename 存）；读取侧 `GalTransl/Backend/ForGalJsonTranslate.py` 的 `_resolve_batch_metadata`（按传入名查，剥 `_N` 后缀，不做 `-}` 还原）
-  - 要点：翻译/后处理传入的是「相对路径 + 分隔符替换为 `-}`」的扁平名，批次元数据却按 basename 存；单层级目录两者恰好相同，含子目录时读取侧全部落空。
-  - 影响：带子目录项目里 `[batch_metadata]` 区间指导与 tonecheck 色彩标注全程为空（各自走降级路径，行为安全）；无报错无 WARNING，只有 DEBUG `batchmeta=✗` 可见，易误判为「模型没生成标注」。
-  - 修复方向（未实施）：统一键口径——写入改存扁平化名，或读取侧做 `-}` → 分隔符双向还原（可复用 `_resolve_display`/`cache_file_display_map` 逻辑）；需兼容既有项目的旧键（两种键都尝试命中）。
 - **修复/改进轮串行防线遗留项**（主体「id 无对应性校验」已修复：三处解析方法 `BaseSparseFixRound._parse_fix_response` / `BaseDetectRound._parse_fix_response` / `_parse_confirm_response` 均已加锚点↔id 配对校验 + `BaseSparseFixRound` 相邻句相似度串行守卫 `_neighbor_serial_hit`（阈值类属性 `_serial_guard_ratio` 默认 0.8，None 关闭）；历史错位 alt（如魔王的地下要塞2 サファイア＿１６ 的 581/585/586/602）仍留在缓存待人工清理）
   - ③ 孤儿 alt 清理/对账：被取消任务遗留的 alt——正常收尾任务的修复报告已持久化并回填 cache_path（4cfc2f3a），但取消任务的报告与孤儿 alt 清理/按报告对账标记仍缺（实测グラス＿05 idx47 的 alt 为「位置异常：第N行」类元文字、グリエッタ＿12 alt174/176 含未翻译日文残留）。
   - ④ 评估回显重排换行口径是否收紧：回显等价比较对「模型照抄当前译文但重排换行」仍漏判（`utils.py canonicalize_newlines` 不折字面 `\n` 属刻意取舍），产生大量仅重排换行的 alt。
@@ -22,7 +17,7 @@
 - **命令行参数持续支持和完善**
 - **toast 提示覆盖不完全**（文件级开始/出错/完成 toast 已提升为全局 tracker 跨重挂去重，其余场景覆盖面待补）
 - `GalTransl/Backend/context.py` 的 `ensure_global_prompt_loaded`（:20 起）无锁：if 后为同步段、无 await，多 worker 共享同一 ForFileMetaData 实例（LLMTranslate.py 创建单实例），依赖「同步段内无 await 不切换协程」不变式。存量问题，非本次改动引入。
-- 项目中不止一处有版本号，需统一控制：0.7.0 起 `__init__.py`/`package.json`/`tauri.conf.json`/`Cargo.toml` 已同步且构建脚本校验前后端一致（警告级），但 `desktop/package-lock.json` 仍漂移（0.6.1），且校验不含它
+- 项目中不止一处有版本号，需统一控制：0.7.0 起 `__init__.py`/`package.json`/`package-lock.json`/`tauri.conf.json` 已同步且构建脚本 preflight 全部纳入一致性校验（警告级）；`Cargo.toml`/`Cargo.lock` 仍靠发版时手工同步，构建校验未覆盖
 - [发布说明] d7a5833 后，以字面 `<br>` 为换行约定的项目行为有变化（缓存与输出现在是真实换行而非 `<br>`），建议写进更新日志
 - [发布说明] `gpt.chatMode: single` 已推广至修复/改进轮（fix/brfix/jpfix/banfix/improve）：此前该配置仅影响翻译轮，修复轮恒为多轮；现在 single 项目的修复轮每批也改为独立完整请求（不建立会话），token 消耗会上升，建议写进更新日志
 - MCP 的 `list_projects` 只枚举 workspace 根，建在自定义位置的项目不会出现在该工具列表里（UI 不受影响）
@@ -32,10 +27,11 @@
 
 ## 后端（GalTransl/server_handlers_*）
 
+- [ ] **`_METADATA_REL_PREFIXES` 漏 `fix_report`**（`GalTransl/server_cache.py` 约 648-653）：`fix_report/latest.json`（dict 形状程序产物）在缓存树中标记 `is_metadata` 的前缀元组未含该目录，被当译文缓存展示；前端已防御屏蔽（ReviewPage blocked 模式），后端标记可顺带补齐对齐。
+
 ## 前端（desktop/src/pages/review）
 
-- [ ] **cacheWatcher 自动刷新 effect 为死代码，剩余动作是删除**（`ReviewPage.tsx` 约 911-930 行）：语义已查清——翻译校对模式有意禁用自动重载（避免保存后后端广播触发整表刷新闪烁，改由手动「刷新」按钮），元数据文件的外部刷新由 metadata effect 的 cacheVersion 追踪处理；但两道守卫（translate 提前 return + `modeInfoOf(file).mode !== "translate"` return）作用在同一 `activeFilePath` 上仍互相矛盾，`ReviewMode` 只有 translate/metadata 两种，任何路径都到不了 `loadFile`——整个 effect 不可达，确认无保留价值后直接删除即可。
-- [ ] **modeInfoOf 分类表不认识 `gendic_cache/`、`aftertrans_cache/` 目录**（`ReviewPage.tsx` `modeInfoOf`）：后端 `_build_cache_tree`（server_cache.py）已把这两个目录下的文件标记 `is_metadata: true`（侧栏按元数据样式展示），但前端 `modeInfoOf` 分类表仍只有 pass0/1/2 与 route_analysis，这类文件被默认判为 translate 模式；点击会误入 `loadFile`，单对象 JSON 以字典形状 entries 走 `snapshotKey` 的 `list.map` 有 TypeError 风险。需在分类表补充对应目录（或对不可编辑目录做入口屏蔽），使后端标记与前端判定一致。
+- [ ] **侧栏 tooltip「将以元数据模式打开」对 blocked 文件不准确**（`SidebarPanel.tsx`）：`gendic_cache/`、`aftertrans_cache/`、`fix_report/` 文件点击后实际被 ReviewPage 拦截并 toast「不可打开」，tooltip 文案与行为不符，可改为「程序产物，不支持在校对页打开」。
 
 ## 跨端（翻译后端展示元数据）
 
