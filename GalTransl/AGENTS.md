@@ -275,7 +275,7 @@ if __name__ == "__main__":
 | `Backend/ForGalJsonTranslate.py` | **主翻译后端**（继承 BaseTranslate，混入 MultiRoundChatMixin）：对话模式可选（`gpt.chatMode`：multi 多轮对话 / single 单轮独立请求+`[history_result]` 上下文注入，单轮用专用提示词 `FORGAL_JSON_TRANS_PROMPT_SINGLE`；该键同时被修复/改进轮消费，见 `Backend/BaseFixRound.py` 行）、注入 FileMetaData/BatchMetadata/GlobalPrompt、H 词过滤；引擎 ID `ForGal-json-translate`（旧名 `ForGal-json-multi-chat` 经 `TRANSLATOR_ALIASES` 兼容） |
 | `Backend/Conversation.py` | 多轮对话状态管理 Mixin（`MultiRoundChatMixin`）：按文件隔离的 conversations、历史裁剪、失败强制首轮标记，与翻译流程解耦 |
 | `Backend/metadata.py` | 文件级/批次级元数据实体（`FileMetaData`/`BatchMetadata`）与缓存加载器 |
-| `Backend/utils.py` | 共享纯工具：换行符检测、区间解析、批次规整（`normalize_batch_intervals`）、分批后缀剥离 |
+| `Backend/utils.py` | 共享纯工具：换行符检测、区间解析、批次规整（`normalize_batch_intervals`）、分批后缀剥离、元数据键候选序列（`metadata_key_candidates`：新扁平化键优先、旧 basename 键回退） |
 | `Backend/context.py` | 全局提示词/路线图上下文装配（供 ForGalJsonTranslate/ForFileMetaData/ForBatchMetaData/ForPlotRouteMap 复用） |
 | `Backend/ForGlobalPrompt.py` | 全局游戏分析（全文回退路径）：读压缩全文生成角色/剧情/风格，写 `pass0_cache/GlobalPrompt.json`；路线分析/全局汇总两后端继承其提示词装配与解析规整 |
 | `Backend/ForFileMetaData.py` | 文件级元数据：逐文件生成角色/服装/剧情/标签，写 `pass1_cache/*.meta.json` |

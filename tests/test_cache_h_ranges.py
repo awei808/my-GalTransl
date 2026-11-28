@@ -160,6 +160,46 @@ class CacheHrangesTests(unittest.TestCase):
         self.assertTrue(result["has_h"])
         self.assertEqual(result["h_ranges"], [{"lo": 11, "hi": 20, "h": 1.0}])
 
+    def test_flattened_subdir_new_key_resolves_batch(self) -> None:
+        """子目录扁平化缓存名 sub-}f.json 应解析到同键的 pass2 产物（新口径直接命中）。"""
+        self._cache("sub-}story.txt.json")
+        self._batch(
+            "sub-}story.txt.json",
+            [{"区间": [1, 10], "h": False}, {"区间": [11, 20], "h": True}],
+        )
+        result = _resolve_cache_h_ranges(self.tmpdir, "pass3_cache/sub-}story.txt.json")
+        self.assertTrue(result["batch_exists"])
+        self.assertTrue(result["has_h"])
+        self.assertEqual(result["h_ranges"], [{"lo": 11, "hi": 20, "h": 1.0}])
+
+    def test_flattened_subdir_old_basename_batch_fallback(self) -> None:
+        """旧版本 pass2 产物按 basename 存（story.txt.json.batch.json）：
+        子目录扁平化缓存名经 basename 候选回退命中。"""
+        self._cache("sub-}story.txt.json")
+        self._batch(
+            "story.txt.json",
+            [{"区间": [1, 10], "h": False}, {"区间": [11, 20], "h": True}],
+        )
+        result = _resolve_cache_h_ranges(self.tmpdir, "pass3_cache/sub-}story.txt.json")
+        self.assertTrue(result["batch_exists"])
+        self.assertTrue(result["has_h"])
+        self.assertEqual(result["h_ranges"], [{"lo": 11, "hi": 20, "h": 1.0}])
+
+    def test_flattened_subdir_split_offset_restored_input(self) -> None:
+        """子目录分片缓存的行号偏移：输入名 -} 还原为真实子目录路径后计算。"""
+        self._input(os.path.join("sub", "story.txt.json"), [{"message": f"m{i}"} for i in range(20)])
+        self._batch(
+            "sub-}story.txt.json",
+            [{"区间": [1, 10], "h": False}, {"区间": [11, 15], "h": True}, {"区间": [16, 20], "h": False}],
+        )
+        self._cache("sub-}story.txt.json_1.json")
+        _write_json(
+            os.path.join(self.tmpdir, "config.yaml"),
+            {"common": {"splitFile": "Num", "splitFileNum": 10, "splitFileCrossNum": 0}},
+        )
+        result = _resolve_cache_h_ranges(self.tmpdir, "pass3_cache/sub-}story.txt.json_1.json")
+        self.assertEqual(result["h_ranges"], [{"lo": 1, "hi": 5, "h": 1.0}])
+
     def test_split_offset_applied(self) -> None:
         """无 index + splitFile=Num：chunk 1 的条目 index 需加 10（1*10-0）偏移。"""
         self._input("story.txt.json", [{"message": f"m{i}"} for i in range(20)])

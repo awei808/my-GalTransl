@@ -18,8 +18,8 @@ from GalTransl.Backend.utils import (
     build_script_text,
     coerce_bool,
     extract_json_object,
+    metadata_key_candidates,
     normalize_batch_intervals,
-    strip_chunk_suffix,
 )
 
 
@@ -151,10 +151,13 @@ class ForBatchMetaData(BaseEngine):
         空串，对应模板中的 [plot_metadata] 会被替换为空。
         """
         self._ensure_file_metadata_loaded()
-        md = self._file_metadata_by_file.get(filename)
-        if md is None:
-            # 翻译阶段文件可能被切成 file_0 分片，剥离后缀再匹配一次
-            md = self._file_metadata_by_file.get(strip_chunk_suffix(filename))
+        # 候选顺序：原样（新扁平化键）→ 剥 _N 分批后缀 → 还原 -} 后的 basename
+        # （旧版本 pass1 产物键回退）
+        md = None
+        for name in metadata_key_candidates(filename):
+            md = self._file_metadata_by_file.get(name)
+            if md is not None:
+                break
         if md is None:
             LOGGER.debug(
                 f"[BatchMetaData] {filename} 在 pass1_cache 中无对应条目，"

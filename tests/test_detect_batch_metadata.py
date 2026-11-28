@@ -187,8 +187,12 @@ class FilenameLookupTests(unittest.TestCase):
         batches, grouped = engine._split_into_batches("sub-}a.json", targets, 16)
         self.assertTrue(grouped)
         self.assertEqual(_indices(batches), [[1, 2, 3], [4, 5, 6]])
-        # 兜底命中登记为显式注入，供子类钩子（色彩基准）按原文件名解析
-        self.assertIn("sub-}a.json", engine.batch_metadata_map)
+        # 子类钩子（色彩基准）按原文件名再解析：_resolve_batch_metadata 自带
+        # basename 回退，无需再经显式注入登记即可命中
+        self.assertIs(
+            engine._resolve_batch_metadata("sub-}a.json"),
+            engine._batch_metadata_by_file["a.json"],
+        )
 
     def test_plain_basename_falls_back(self) -> None:
         engine = _engine(metadata={"a.json": _bm((1, 2))})

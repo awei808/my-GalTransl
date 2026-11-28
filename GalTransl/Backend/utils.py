@@ -560,6 +560,28 @@ def strip_chunk_suffix(filename: str) -> str:
     return m.group(1) if m else filename
 
 
+def metadata_key_candidates(filename: str) -> List[str]:
+    """生成文件级/批次级元数据的键候选序列（新扁平化键优先，旧 basename 键回退）。
+
+    元数据阶段按「输入相对路径 + 分隔符折叠为 ``-}``」的扁平化名存盘（与 pass3
+    缓存命名同口径）；旧版本产物按 basename 存。读取侧按候选顺序命中：
+    原样 → 剥 ``_N`` 分批后缀 → 还原 ``-}`` 分隔符后的 basename。
+    子目录文件名本身含 ``-}`` 时还原可能有歧义，但该候选仅用于旧键回退、
+    排在新键之后，不会覆盖新口径命中。
+    """
+    if not filename:
+        return []
+    candidates: List[str] = []
+    stripped = strip_chunk_suffix(filename)
+    for cand in (filename, stripped):
+        if cand and cand not in candidates:
+            candidates.append(cand)
+    base = os.path.basename(stripped.replace("-}", os.sep)) if stripped else ""
+    if base and base not in candidates:
+        candidates.append(base)
+    return candidates
+
+
 def normalize_batch_intervals(
     raw_batches: object,
     filename: str,

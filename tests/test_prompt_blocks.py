@@ -50,6 +50,12 @@ def _engine(block_overrides: dict | None = None):
     # 续轮/单轮路径的 debug 日志会读取以下属性，缺一会抛 AttributeError
     t.eng_type = "ForGal-json-translate"
     t._global_prompt = None
+    # debug 日志经 _resolve_file_metadata/_resolve_batch_metadata 解析口径输出：
+    # 需显式注入表 + 已载入标记（True 使真实惰性加载不触发，桩内空表即「无元数据」）
+    t.file_metadata_map = {}
+    t._file_metadata_loaded = True
+    t.batch_metadata_map = {}
+    t._batch_metadata_loaded = True
     t._file_metadata_by_file = {}
     t._batch_metadata_by_file = {}
     return t

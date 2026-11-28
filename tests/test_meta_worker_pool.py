@@ -11,15 +11,21 @@ _run_meta_worker_pool 多 worker 并发正确性测试。
   - WORKER_ID_CTX 在每个 worker 内正确绑定/重置
   - 无文件时优雅返回 0
   - 并发状态上报：启动 0/配置值，处理中随文件增减，结束归零
+  - 键口径：子目录文件按扁平化名（-} 折叠）处理；旧 basename 缓存经候选序列回退跳过
 """
 
 import asyncio
+import os
 import unittest
 from typing import Any
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
 from GalTransl.Frontend.LLMTranslate import _run_meta_worker_pool
+
+# 输入目录桩：与 FakeProjectConfig.getInputPath 同一字符串（原生分隔符，
+# 与 _run_meta_worker_pool 的扁平化口径一致）
+INPUT_DIR = os.path.join("d:" + os.sep, "game", "gt_input")
 
 
 class FakeGptApi:
@@ -44,7 +50,7 @@ class FakeGptApi:
 
 
 class FakeProjectConfig:
-    """最小 CProjectConfig 桩：只需 runtime 上报不抛异常。"""
+    """最小 CProjectConfig 桩：只需 runtime 上报与输入目录解析不抛异常。"""
 
     def __init__(self) -> None:
         self.runtime_project_dir = "d:/probe-fake"
@@ -52,9 +58,17 @@ class FakeProjectConfig:
     def getProjectDir(self) -> str:
         return self.runtime_project_dir
 
+    def getInputPath(self) -> str:
+        return INPUT_DIR
+
 
 def _mk_files(n: int) -> dict:
-    return {f"d:/game/gt_input/f{i}.txt.json": [{"message": f"line-{i}-{j}"} for j in range(3)] for i in range(n)}
+    return {
+        os.path.join(INPUT_DIR, f"f{i}.txt.json"): [
+            {"message": f"line-{i}-{j}"} for j in range(3)
+        ]
+        for i in range(n)
+    }
 
 
 class FailingGptApi(FakeGptApi):
@@ -191,6 +205,90 @@ class RunMetaWorkerPoolTests(IsolatedAsyncioTestCase):
         self.assertEqual(pending, [])
 
 
+class FlattenKeyTests(IsolatedAsyncioTestCase):
+    """元数据键口径：子目录文件按「相对路径 + 分隔符折叠 -}」的扁平化名处理。
+
+    写入侧与读取侧（doLLMTranslSingleChunk 的扁平化文件名）必须同口径；
+    旧版本产物按 basename 存，经候选序列回退命中后跳过（不覆盖既有产物）。
+    """
+
+    @staticmethod
+    def _subdir_files() -> dict:
+        return {
+            os.path.join(INPUT_DIR, "sub", "f0.txt.json"): [{"message": "a"}],
+            os.path.join(INPUT_DIR, "sub", "f1.txt.json"): [{"message": "b"}],
+        }
+
+    async def test_subdir_file_passes_flattened_name(self) -> None:
+        # 子目录文件传给引擎的是扁平化名 sub-}f0.txt.json（与翻译阶段文件名同口径），
+        # 写盘与 JSON id 均为该名，读取侧可按新键直接命中
+        gptapi = FakeGptApi()
+        result = await _run_meta_worker_pool(
+            FakeProjectConfig(), gptapi, self._subdir_files(),
+            existing_map={}, worker_count=2,
+            tag="Test", stage_prefix="测试",
+        )
+        self.assertEqual(result.processed, 2)
+        self.assertEqual(
+            sorted(c[0] for c in gptapi.calls),
+            ["sub-}f0.txt.json", "sub-}f1.txt.json"],
+        )
+
+    async def test_subdir_file_skipped_by_old_basename_cache(self) -> None:
+        # 旧版本 pass1/pass2 产物按 basename 存 id：候选序列回退命中 → 跳过，
+        # 既有产物（可能被用户手改）不被重生成覆盖
+        gptapi = FakeGptApi()
+        result = await _run_meta_worker_pool(
+            FakeProjectConfig(), gptapi, self._subdir_files(),
+            existing_map={"f0.txt.json"}, worker_count=2,
+            tag="Test", stage_prefix="测试",
+        )
+        self.assertEqual(result.processed, 1)
+        self.assertEqual(result.skipped_existing, 1)
+        self.assertEqual([c[0] for c in gptapi.calls], ["sub-}f1.txt.json"])
+
+    async def test_subdir_file_skipped_by_new_flattened_cache(self) -> None:
+        # 新口径产物按扁平化名存 id：精确命中 → 跳过
+        gptapi = FakeGptApi()
+        result = await _run_meta_worker_pool(
+            FakeProjectConfig(), gptapi, self._subdir_files(),
+            existing_map={"sub-}f0.txt.json"}, worker_count=1,
+            tag="Test", stage_prefix="测试",
+        )
+        self.assertEqual(result.processed, 1)
+        self.assertEqual([c[0] for c in gptapi.calls], ["sub-}f1.txt.json"])
+
+    async def test_same_basename_in_distinct_subdirs_kept_distinct(self) -> None:
+        # 不同子目录下的同名文件在新口径下是两个不同的键（旧 basename 口径会互相覆盖）
+        gptapi = FakeGptApi()
+        files = {
+            os.path.join(INPUT_DIR, "a", "x.json"): [{"message": "1"}],
+            os.path.join(INPUT_DIR, "b", "x.json"): [{"message": "2"}],
+        }
+        result = await _run_meta_worker_pool(
+            FakeProjectConfig(), gptapi, files,
+            existing_map={}, worker_count=2,
+            tag="Test", stage_prefix="测试",
+        )
+        self.assertEqual(result.processed, 2)
+        self.assertEqual(
+            sorted(c[0] for c in gptapi.calls), ["a-}x.json", "b-}x.json"]
+        )
+
+    async def test_root_file_key_unchanged(self) -> None:
+        # 无子目录（根级文件）扁平化名与 basename 相同：旧项目行为零变化
+        gptapi = FakeGptApi()
+        files = _mk_files(2)
+        result = await _run_meta_worker_pool(
+            FakeProjectConfig(), gptapi, files,
+            existing_map={}, worker_count=2,
+            tag="Test", stage_prefix="测试",
+        )
+        self.assertEqual(
+            sorted(c[0] for c in gptapi.calls), ["f0.txt.json", "f1.txt.json"]
+        )
+
+
 class SmallFileSkipTests(IsolatedAsyncioTestCase):
     """行数阈值跳过：非空行数 < min_lines 的文件不调用后端、不计入 processed。"""
 
@@ -203,8 +301,8 @@ class SmallFileSkipTests(IsolatedAsyncioTestCase):
     async def test_below_threshold_skipped_at_threshold_processed(self) -> None:
         gptapi = FakeGptApi()
         files = {
-            "d:/game/gt_input/small.txt.json": self._file(19),
-            "d:/game/gt_input/exact.txt.json": self._file(20),
+            os.path.join(INPUT_DIR, "small.txt.json"): self._file(19),
+            os.path.join(INPUT_DIR, "exact.txt.json"): self._file(20),
         }
         result = await _run_meta_worker_pool(
             FakeProjectConfig(), gptapi, files,
@@ -219,7 +317,7 @@ class SmallFileSkipTests(IsolatedAsyncioTestCase):
     async def test_empty_message_lines_not_counted(self) -> None:
         # 19 条非空 + 5 条空 message：按进度面板同口径仍算 19 行 → 跳过
         gptapi = FakeGptApi()
-        files = {"d:/game/gt_input/a.txt.json": self._file(19, empty_lines=5)}
+        files = {os.path.join(INPUT_DIR, "a.txt.json"): self._file(19, empty_lines=5)}
         result = await _run_meta_worker_pool(
             FakeProjectConfig(), gptapi, files,
             existing_map={}, worker_count=2,
@@ -231,7 +329,7 @@ class SmallFileSkipTests(IsolatedAsyncioTestCase):
 
     async def test_zero_min_lines_never_skips(self) -> None:
         gptapi = FakeGptApi()
-        files = {"d:/game/gt_input/tiny.txt.json": self._file(1)}
+        files = {os.path.join(INPUT_DIR, "tiny.txt.json"): self._file(1)}
         result = await _run_meta_worker_pool(
             FakeProjectConfig(), gptapi, files,
             existing_map={}, worker_count=1,
@@ -243,7 +341,7 @@ class SmallFileSkipTests(IsolatedAsyncioTestCase):
     async def test_force_regen_does_not_resurrect_small_files(self) -> None:
         # force_regen 只覆盖「已有缓存」跳过，不改变行数阈值跳过
         gptapi = FakeGptApi()
-        files = {"d:/game/gt_input/a.txt.json": self._file(5)}
+        files = {os.path.join(INPUT_DIR, "a.txt.json"): self._file(5)}
         result = await _run_meta_worker_pool(
             FakeProjectConfig(), gptapi, files,
             existing_map={}, worker_count=1,
@@ -257,7 +355,7 @@ class SmallFileSkipTests(IsolatedAsyncioTestCase):
         # 小文件同时命中「已有缓存」与「行数不足」：force_regen 绕过缓存分支后
         # 仍必须被行数阈值拦下，且计入 skipped_small（不是 skipped_existing）
         gptapi = FakeGptApi()
-        files = {"d:/game/gt_input/a.txt.json": self._file(3)}
+        files = {os.path.join(INPUT_DIR, "a.txt.json"): self._file(3)}
         result = await _run_meta_worker_pool(
             FakeProjectConfig(), gptapi, files,
             existing_map={"a.txt.json"}, worker_count=1,
@@ -272,9 +370,9 @@ class SmallFileSkipTests(IsolatedAsyncioTestCase):
         # 小而跳过 / 已有缓存 / 待处理三类并存：计数互不混淆（交叉验证分母依赖该口径）
         gptapi = FakeGptApi()
         files = {
-            "d:/game/gt_input/small.txt.json": self._file(3),
-            "d:/game/gt_input/cached.txt.json": self._file(50),
-            "d:/game/gt_input/todo.txt.json": self._file(50),
+            os.path.join(INPUT_DIR, "small.txt.json"): self._file(3),
+            os.path.join(INPUT_DIR, "cached.txt.json"): self._file(50),
+            os.path.join(INPUT_DIR, "todo.txt.json"): self._file(50),
         }
         result = await _run_meta_worker_pool(
             FakeProjectConfig(), gptapi, files,
@@ -294,7 +392,7 @@ class SmallFileSkipTests(IsolatedAsyncioTestCase):
             side_effect=lambda cfg, **kw: reports.append(kw),
         ):
             result = await _run_meta_worker_pool(
-                FakeProjectConfig(), FakeGptApi(), {"d:/game/gt_input/a.txt.json": self._file(2)},
+                FakeProjectConfig(), FakeGptApi(), {os.path.join(INPUT_DIR, "a.txt.json"): self._file(2)},
                 existing_map={}, worker_count=3,
                 tag="Test", stage_prefix="测试", min_lines=20,
             )

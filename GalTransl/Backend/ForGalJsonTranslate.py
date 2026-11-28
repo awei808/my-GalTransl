@@ -44,6 +44,7 @@ from GalTransl.Backend.utils import (
     parse_interval,
     preprocess_jsonline_response,
     resolve_h_thresholds,
+    metadata_key_candidates,
     strip_chunk_suffix,
 )
 from GalTransl.server_runtime import WORKER_ID_CTX, set_live_snippets
@@ -494,8 +495,8 @@ class ForGalJsonTranslate(MultiRoundChatMixin, BaseTranslate):
             f"backend={self.eng_type} | "
             f"guideline={self.pj_config.getKey('gpt.translation_guideline') or '-'} | "
             f"global={'✓' if self._global_prompt else '✗'} | "
-            f"filemeta={'✓' if filename in self._file_metadata_by_file else '✗'} | "
-            f"batchmeta={'✓' if filename in self._batch_metadata_by_file else '✗'} | "
+            f"filemeta={'✓' if self._resolve_file_metadata(filename) is not None else '✗'} | "
+            f"batchmeta={'✓' if self._resolve_batch_metadata(filename) is not None else '✗'} | "
             f"sentences={len(conv) if is_first_round else input_src.count(chr(10))+1} | "
             f"gptdict={'✗' if not gptdict else f'{gptdict.count(chr(124))}条'}"
         )
@@ -570,8 +571,8 @@ class ForGalJsonTranslate(MultiRoundChatMixin, BaseTranslate):
             f"history={len(history_text.splitlines()) if history_text else 0}行 | "
             f"guideline={self.pj_config.getKey('gpt.translation_guideline') or '-'} | "
             f"global={'✓' if self._global_prompt else '✗'} | "
-            f"filemeta={'✓' if filename in self._file_metadata_by_file else '✗'} | "
-            f"batchmeta={'✓' if filename in self._batch_metadata_by_file else '✗'} | "
+            f"filemeta={'✓' if self._resolve_file_metadata(filename) is not None else '✗'} | "
+            f"batchmeta={'✓' if self._resolve_batch_metadata(filename) is not None else '✗'} | "
             f"gptdict={'✗' if not gptdict else f'{gptdict.count(chr(124))}条'}"
         )
         return prompt_req
@@ -1127,7 +1128,8 @@ class ForGalJsonTranslate(MultiRoundChatMixin, BaseTranslate):
             2. 自动载入：pass1_cache 中 ``id`` 与该文件匹配的 {filename}.meta.json。
 
         文件名可能带分批后缀（如 ``file_0``），自动载入阶段会尝试剥离末尾 ``_<数字>``
-        再与 ``id`` 匹配（例如 ``02_kar_god01.txt.json_0`` -> ``02_kar_god01.txt.json``）。
+        再与 ``id`` 匹配（例如 ``02_kar_god01.txt.json_0`` -> ``02_kar_god01.txt.json``）；
+        旧版本 pass1 产物按 basename 存 id，子目录扁平化名查询时按 basename 回退命中。
         两者皆无则返回 None。
         """
         explicit = self.file_metadata_map.get(filename)
@@ -1140,11 +1142,16 @@ class ForGalJsonTranslate(MultiRoundChatMixin, BaseTranslate):
             if strip_chunk_suffix(k) == stripped:
                 return v
         self._ensure_file_metadata_loaded()
-        md = self._file_metadata_by_file.get(filename)
-        if md is not None:
-            return md
-        # 处理分批后缀：file_0 -> file
-        return self._file_metadata_by_file.get(strip_chunk_suffix(filename))
+        for name in metadata_key_candidates(filename):
+            md = self._file_metadata_by_file.get(name)
+            if md is not None:
+                if name != filename:
+                    LOGGER.debug(
+                        f"[ForGalJsonTranslate] {filename} 文件级元数据按「{name}」命中"
+                        f"（文件名口径回退）"
+                    )
+                return md
+        return None
 
     def _ensure_batch_metadata_loaded(self) -> None:
         """惰性载入 pass2_cache 批次级元数据（仅执行一次）。"""
@@ -1164,16 +1171,25 @@ class ForGalJsonTranslate(MultiRoundChatMixin, BaseTranslate):
             self._batch_metadata_by_file = {}
 
     def _resolve_batch_metadata(self, filename: str) -> Optional[BatchMetadata]:
-        """解析指定文件应使用的批次级元数据（显式注入 > 自动载入；剥离分批后缀）。"""
+        """解析指定文件应使用的批次级元数据（显式注入 > 自动载入）。
+
+        键候选顺序（metadata_key_candidates）：原样（新扁平化键）→ 剥 ``_N``
+        分批后缀 → 还原 ``-}`` 分隔符后的 basename（旧版本 pass2 产物键回退）。
+        """
         explicit = self.batch_metadata_map.get(filename)
         if explicit is not None:
             return explicit
         self._ensure_batch_metadata_loaded()
-        bm = self._batch_metadata_by_file.get(filename)
-        if bm is not None:
-            return bm
-        # 处理分批后缀：file_0 -> file
-        return self._batch_metadata_by_file.get(strip_chunk_suffix(filename))
+        for name in metadata_key_candidates(filename):
+            bm = self._batch_metadata_by_file.get(name)
+            if bm is not None:
+                if name != filename:
+                    LOGGER.debug(
+                        f"[ForGalJsonTranslate] {filename} 批次级元数据按「{name}」命中"
+                        f"（文件名口径回退）"
+                    )
+                return bm
+        return None
 
     def _group_by_batch_metadata(
         self, translist_unhit: CTransList, filename: str
@@ -1552,8 +1568,8 @@ class ForGalJsonTranslate(MultiRoundChatMixin, BaseTranslate):
                 )
                 _retry = f' 重试{attempt}' if attempt > 0 else ''
                 _global = '✓' if self._global_prompt else '✗'
-                _fm = '✓' if filename in self._file_metadata_by_file else '✗'
-                _bm = '✓' if filename in self._batch_metadata_by_file else '✗'
+                _fm = '✓' if self._resolve_file_metadata(filename) is not None else '✗'
+                _bm = '✓' if self._resolve_batch_metadata(filename) is not None else '✗'
                 _gl = '✗' if not gptdict else f'{gptdict.count(chr(124))}条'
                 _bc = self.eng_type
                 _glname = self.pj_config.getKey('gpt.translation_guideline') or '-'

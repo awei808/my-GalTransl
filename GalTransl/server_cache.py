@@ -39,7 +39,11 @@ from GalTransl.ConfigHelper import detect_config_file as _detect_config_file
 from GalTransl.CSerialize import save_json
 from GalTransl.CSplitter import DictionaryCountSplitter, EqualPartsSplitter
 from GalTransl.Utils import restore_output_line_breaks, resolve_filename, resolve_filename_rel
-from GalTransl.Backend.utils import coerce_h_value, is_h_value, resolve_h_thresholds
+from GalTransl.Backend.utils import (
+    coerce_h_value,
+    is_h_value,
+    resolve_h_thresholds,
+)
 from GalTransl.server_config_schema import _read_yaml_file
 from GalTransl.server_dict import (
     _ensure_common_dicts_in_config,
@@ -944,6 +948,14 @@ def _resolve_cache_row_offset(
         return 0
     chunk_index = int(m.group(2))
     input_path = os.path.join(project_dir, INPUT_FOLDERNAME, input_base)
+    if not os.path.isfile(input_path) and "-}" in input_base:
+        # 子目录扁平化名还原（a-}b.json -> a/b.json）；仅还原路径真实存在才改用，
+        # 避免真实文件名本身含 -} 时误判
+        restored = os.path.join(
+            project_dir, INPUT_FOLDERNAME, input_base.replace("-}", os.sep)
+        )
+        if os.path.isfile(restored):
+            input_path = restored
     if not os.path.isfile(input_path):
         LOGGER.debug(f"[h-ranges] {base}: 输入文件不存在 {input_path}，offset=0")
         return 0
@@ -1073,12 +1085,18 @@ def _resolve_cache_h_ranges(project_dir: str, cache_name: str) -> dict[str, Any]
 
     base = os.path.basename(norm)
     # 候选输入名：缓存名即输入名（输入文件本身带扩展名，如 story.txt.json），
-    # 分片缓存为 {输入名}_{N}.json，再剥离 _N 后缀作为第二候选。
+    # 分片缓存为 {输入名}_{N}.json，再剥离 _N 后缀作为第二候选；
+    # 末位补还原 -} 分隔符后的 basename，兼容旧版本 pass2 产物按 basename 存的键
+    # （新扁平化键优先，旧 basename 键回退）。
     # 注意 group(1) 已含输入文件扩展名，不能再补 ".json"。
     input_candidates = [base]
     m = re.match(r"^(.*)_(\d+)\.json$", base)
     if m:
         input_candidates.append(m.group(1))
+    for cand in list(input_candidates):
+        old = os.path.basename(cand.replace("-}", os.sep))
+        if old and old not in input_candidates:
+            input_candidates.append(old)
 
     batch_path = None
     input_base = None

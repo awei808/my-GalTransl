@@ -15,12 +15,13 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from os import cpu_count, sep as os_sep
-from os.path import basename as os_basename, join as joinpath
+from os.path import join as joinpath
 from time import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from GalTransl import LOGGER, NEED_OpenAITokenPool
 from GalTransl.Backend.metadata import count_nonempty_lines
+from GalTransl.Backend.utils import metadata_key_candidates
 from GalTransl.ConfigHelper import CProjectConfig
 from GalTransl.CSplitter import SplitChunkMetadata
 from GalTransl.server_runtime import WORKER_ID_CTX
@@ -100,9 +101,12 @@ async def _run_meta_worker_pool(
     skipped_existing = 0
     skipped_small = 0
     small_names: list[str] = []
+    input_dir = projectConfig.getInputPath()
     for file_path, jsons in file_json_lists.items():
-        fname = os_basename(file_path)
-        if fname in existing_map and not force_regen:
+        # 与翻译阶段 doLLMTranslSingleChunk 同口径：输入相对路径按分隔符折叠为 -}
+        # （pass1/pass2 元数据键与读取侧扁平化名一致；旧 basename 键经候选序列回退兼容）
+        fname = file_path.replace(input_dir, "").lstrip(os_sep).replace(os_sep, "-}")
+        if not force_regen and any(k in existing_map for k in metadata_key_candidates(fname)):
             LOGGER.debug(f"[{tag}] 跳过已有缓存: {fname}")
             skipped_existing += 1
             continue
