@@ -11,7 +11,6 @@
 
 # 存在且上线前必须修复的bug/值得优化项
 
-- 考虑合并自动生成字典功能至全局分析，合并批次划分至文件元数据获取
 - 输入框代码不复用，需优化
 - **新建项目向导需持续跟进新流程**
 - **命令行参数持续支持和完善**
@@ -20,25 +19,12 @@
 - 项目中不止一处有版本号，需统一控制：0.7.0 起 `__init__.py`/`package.json`/`package-lock.json`/`tauri.conf.json` 已同步且构建脚本 preflight 全部纳入一致性校验（警告级）；`Cargo.toml`/`Cargo.lock` 仍靠发版时手工同步，构建校验未覆盖
 - [发布说明] d7a5833 后，以字面 `<br>` 为换行约定的项目行为有变化（缓存与输出现在是真实换行而非 `<br>`），建议写进更新日志
 - [发布说明] `gpt.chatMode: single` 已推广至修复/改进轮（fix/brfix/jpfix/banfix/improve）：此前该配置仅影响翻译轮，修复轮恒为多轮；现在 single 项目的修复轮每批也改为独立完整请求（不建立会话），token 消耗会上升，建议写进更新日志
-- MCP 的 `list_projects` 只枚举 workspace 根，建在自定义位置的项目不会出现在该工具列表里（UI 不受影响）
 - 各阶段的独立 API 页应放在 API 设置页；独立 API 后的可用性检测逻辑不完善
 
-# 分端待办（后端 / 前端 / 跨端）
-
-## 后端（GalTransl/server_handlers_*）
-
-- [ ] **`_METADATA_REL_PREFIXES` 漏 `fix_report`**（`GalTransl/server_cache.py` 约 648-653）：`fix_report/latest.json`（dict 形状程序产物）在缓存树中标记 `is_metadata` 的前缀元组未含该目录，被当译文缓存展示；前端已防御屏蔽（ReviewPage blocked 模式），后端标记可顺带补齐对齐。
-
-## 前端（desktop/src/pages/review）
-
-- [ ] **侧栏 tooltip「将以元数据模式打开」对 blocked 文件不准确**（`SidebarPanel.tsx`）：`gendic_cache/`、`aftertrans_cache/`、`fix_report/` 文件点击后实际被 ReviewPage 拦截并 toast「不可打开」，tooltip 文案与行为不符，可改为「程序产物，不支持在校对页打开」。
-
-## 跨端（翻译后端展示元数据）
-
-- [ ] **翻译后端展示元数据收口到后端**：引擎的「中文短名 / 分组 / 组内顺序」散在前端两张表——`desktop/src/lib/engineDisplay.ts`（ENGINE_LABELS / ENGINE_HINTS / ENGINE_GROUPS / ENGINE_ORDER）与 `desktop/src/pages/routeAgent/plan.ts` 的 `INSTRUCTIONS`；同一引擎两处叫法不一致（ForSemCheck：语义检测 vs 语义复核；ForJPResidue：残留日文修复 vs 残留修复），而 `/api/translators` 只下发「引擎名 + 一段长描述」。建议在 `GalTransl/__init__.py` 的 `TRANSLATOR_SUPPORTED` 每项补 `label`/`group`/`order`，经 `/api/translators`（`server_handlers_root.py`）下发，`engineDisplay.ts` 只留派生逻辑，routeAgent 指令标签引用同一来源——新增引擎只改后端一处，对齐 pipeline_stages「后端唯一真源 + 前端派生」的做法。注意：新增字段是 `{name, description}` 的向后兼容增量，需同步 `api/types.ts` 的 `TranslatorOption` 与字段缺失回退口径，并把两侧测试改为直接校验载荷。
-- [ ] **隐藏引擎清单在后端与测试间重复**：`tests/test_engine_display_consistency.py` 的 `_HIDDEN_EXTRA` 与 `server_handlers_root.py` 中 `/api/translators` 的内联 `_hidden_translators` 是同一份口径的两处抄写（工具引擎已 import `UTILITY_ENGINES` 共用），后端新增隐藏引擎时测试会误报。建议提为后端常量（`GalTransl/__init__.py` 或 `UtilityEngines.py`）供两侧 import，收进上一条的元数据下发改动里。
-
 # 未来的大更新项
+
+- **（0.8.0 经慎重考虑延后至下下个版本）** 合并自动生成字典功能至全局分析，合并批次划分至文件元数据获取
+- **（0.8.0 经慎重考虑延后至下下个版本）** 拆分超过 2000 行代码的大文件（GalTransl/mcp_tools.py 3119 行、ProjectConfigPage.tsx 2251 行、BaseEngine.py 2134 行、GenDic.py 2050 行、ReviewPage.tsx 2023 行）
 
 # 需修复的技术债务
 
@@ -51,8 +37,8 @@
   - 冗余依赖：tiktoken、fasttext-predict
   - Rust 声明滞后
 - 输入框换行逻辑未提取成公用代码
-- 存在多个超过 2000 行代码的文件
 - 基类架构不完善，且后端文件架构不一致
+- [测试卫生] 端点测试族（test_fix_report_endpoint / test_cache_recheck_all / test_reveal_endpoint 等约 8+ 个文件）在 setUpClass 写 `GALTRANSL_WORKSPACE_ROOT` 等环境变量且 tearDownClass 不清理、临时目录不 rmtree——全量并行下靠 xdist 文件亲和未暴露冲突，长期应统一收敛为公共 fixture 隔离
 
 # 已知但不打算修复的问题
 
