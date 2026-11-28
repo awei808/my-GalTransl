@@ -23,6 +23,7 @@ import {
 import type { PipelineStep } from "../../lib/pipelineSteps";
 import { FALLBACK_STAGES } from "../../lib/pipelineStages";
 import { AfterTranslationOrderEditor } from "../../components/AfterTranslationOrderEditor";
+import { MultilineTextarea } from "../../components/MultilineTextarea";
 import { PipelineStepsEditor } from "../../components/PipelineStepsEditor";
 import { Icon } from "../../components/icons";
 
@@ -1334,24 +1335,12 @@ export function ProjectConfigPage() {
                   {/* 剧情大纲：多行输入（Enter 换行，方案与游戏外部信息一致）
                       注意：value 必须直接调 getValue(key) 读取响应式值，不能用外层 const val 快照——
                       通用列表项经带值缓存签名的 <For> 包裹，renderFieldRow 仅挂载时执行一次，
-                      const val 捕获的是首次渲染快照，setValue 后不刷新会导致 onKeyDown 插入的换行不可见。 */}
-                  <textarea
+                      const val 捕获的是首次渲染快照，setValue 后不刷新会导致插入的换行不可见。 */}
+                  <MultilineTextarea
                     class="field__input pc-input pc-textarea-multiline"
                     rows={5}
                     value={String(getValue(key) ?? "")}
-                    onInput={(e) => setValue(key, e.currentTarget.value)}
-                    onKeyDown={(e) => {
-                      if (e.key !== "Enter" || e.isComposing) return;
-                      e.preventDefault();
-                      const ta = e.currentTarget as HTMLTextAreaElement;
-                      const pos = ta.selectionStart;
-                      const newVal =
-                        ta.value.slice(0, pos) + "\n" + ta.value.slice(ta.selectionEnd);
-                      setValue(key, newVal);
-                      requestAnimationFrame(() => {
-                        ta.selectionStart = ta.selectionEnd = pos + 1;
-                      });
-                    }}
+                    onInput={(v) => setValue(key, v)}
                     spellcheck={false}
                   />
                 </Show>
@@ -1378,7 +1367,7 @@ export function ProjectConfigPage() {
             生成全局提示词时会注入 [ExternalInfo] 占位符，帮助模型产出更准确的游戏概况与角色档案。
             留空则提示词显示「（未提供外部信息）」。
           </p>
-          <textarea
+          <MultilineTextarea
             class="pc-fixed-card__textarea"
             rows="6"
             value={String(getValue("externals.gameInfo") ?? "")}

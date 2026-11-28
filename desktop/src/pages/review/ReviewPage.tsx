@@ -20,6 +20,7 @@ import { runPageAutosave, autosaveInfo, autosaveError } from "../../lib/usePageA
 import { registerGlobalSave, unregisterGlobalSave } from "../../lib/globalSave";
 import type { GlobalSaveEntry } from "../../lib/globalSave";
 import { replaceInEntries } from "../../lib/replaceEntries";
+import { insertNewlineAtSelection } from "../../lib/textareaNewline";
 import { modeInfoOf } from "../../lib/reviewModes";
 import type { ReviewMode } from "../../lib/reviewModes";
 import type {
@@ -211,16 +212,19 @@ export function ReviewPage() {
     onCleanup(() => unregisterGlobalSave(globalSaveEntry));
   });
 
-  // 展开字段 textarea 的原生 Enter 处理（Solid 事件委托在 <Show> 内不工作，由 document 监听兜底）
+  // 展开字段 textarea 的原生 Enter 处理（Solid 事件委托在 <Show> 内不工作，由 document 监听兜底）。
+  // 与受控输入框共用 lib/textareaNewline 的插入口径；此处为非受控 DOM 直改（.value + dispatch input）
+  // 并 stopPropagation，机制不同故不经 MultilineTextarea 组件。
   function handleExpandFieldEnter(e: KeyboardEvent) {
-    if (e.key !== "Enter") return;
+    if (e.key !== "Enter" || e.isComposing) return;
     const ta = e.target as HTMLElement;
     if (!ta.classList.contains("field-value--editable")) return;
     e.preventDefault();
     e.stopPropagation();
-    const pos = (ta as HTMLTextAreaElement).selectionStart;
-    const newVal = (ta as HTMLTextAreaElement).value.slice(0, pos) + "\n" + (ta as HTMLTextAreaElement).value.slice((ta as HTMLTextAreaElement).selectionEnd);
-    (ta as HTMLTextAreaElement).value = newVal;
+    const el = ta as HTMLTextAreaElement;
+    // 先算新值与光标（改 value 会把选区重置到末尾），再写回并派发 input 事件走既有非受控管道
+    const r = insertNewlineAtSelection(el.value, el.selectionStart, el.selectionEnd);
+    el.value = r.value;
     ta.dispatchEvent(new InputEvent("input", { bubbles: true }));
     requestAnimationFrame(() => {
       el.selectionStart = el.selectionEnd = r.caret;

@@ -1,4 +1,5 @@
 import { AfterTranslationOrderEditor } from "../../components/AfterTranslationOrderEditor";
+import { MultilineTextarea } from "../../components/MultilineTextarea";
 import { PipelineStepsEditor } from "../../components/PipelineStepsEditor";
 import type { AfterTranslationEntry } from "../../lib/afterTranslation";
 import type { PipelineStep } from "../../lib/pipelineSteps";
@@ -20,22 +21,6 @@ interface StepPipelineSettingsProps {
   onPlotStructureTypeChange: (v: string) => void;
   onPlotOutlineChange: (v: string) => void;
   onAfterTranslationOrderChange: (order: AfterTranslationEntry[]) => void;
-}
-
-/**
- * 受控 textarea 的 Enter 换行处理：preventDefault 后手动在光标处插入换行，
- * 避免受控 value 覆盖浏览器默认换行（方案与项目设置页一致）。
- */
-function handleTextareaEnter(e: KeyboardEvent, onChange: (v: string) => void) {
-  if (e.key !== "Enter" || e.isComposing) return;
-  e.preventDefault();
-  const ta = e.currentTarget as HTMLTextAreaElement;
-  const pos = ta.selectionStart;
-  const newVal = ta.value.slice(0, pos) + "\n" + ta.value.slice(ta.selectionEnd);
-  onChange(newVal);
-  requestAnimationFrame(() => {
-    ta.selectionStart = ta.selectionEnd = pos + 1;
-  });
 }
 
 // 剧情路线图的结构类型（含专业术语通俗说明）
@@ -78,12 +63,11 @@ export function StepPipelineSettings(props: StepPipelineSettingsProps) {
         <div class="field wizard-settings-grid__full">
           <span class="field__label">外部信息（游戏信息）</span>
           <div class="pc-external-info">
-            <textarea
+            <MultilineTextarea
               class="pc-external-info__textarea"
               placeholder={"可选。提供给全局分析的外部剧情信息，如游戏简介、世界观说明等。\n留空则由 AI 根据游戏文本自行推断。"}
               value={props.gameInfo}
-              onInput={(e) => props.onGameInfoChange(e.currentTarget.value)}
-              onKeyDown={(e) => handleTextareaEnter(e, props.onGameInfoChange)}
+              onInput={(v) => props.onGameInfoChange(v)}
             />
           </div>
           <span class="field__hint">
@@ -139,12 +123,11 @@ export function StepPipelineSettings(props: StepPipelineSettingsProps) {
             </div>
             <div class="plotroute-config__row">
               <span class="field__label plotroute-config__sub">剧情大纲（纯文本，可选）</span>
-              <textarea
+              <MultilineTextarea
                 class="plotroute-config__textarea"
                 placeholder={"大致剧情结构描述，如：\n序章 → 三女主角线（华恋/凛音/学生会）→ 各线汇合 TRUE END\n可写路线名、关键转折、结局走向。留空则由 AI 根据各文件剧情摘要自行归纳。"}
                 value={props.plotOutline}
-                onInput={(e) => props.onPlotOutlineChange(e.currentTarget.value)}
-                onKeyDown={(e) => handleTextareaEnter(e, props.onPlotOutlineChange)}
+                onInput={(v) => props.onPlotOutlineChange(v)}
               />
               <span class="field__hint">
                 作为「剧情路线图」阶段的强先验，供 AI 把每个文件填充到对应路线；写入 config.yaml 的 internals.plotroute.userOutline。

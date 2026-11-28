@@ -10,6 +10,7 @@ import { appState, markDirty } from "../../stores/appStore";
 import { themeDark } from "../../lib/theme";
 import { getNameColor, displaySpeakerName } from "./reviewColor";
 import { toVisibleNewlines, ALL_FIELDS, EDITABLE_FIELD_KEYS } from "./reviewUtils";
+import { MultilineTextarea } from "../../components/MultilineTextarea";
 
 /* ── 单条 CacheEntry 组件 ── */
 export function EntryCard(props: {
@@ -177,15 +178,16 @@ export function EntryCard(props: {
             </Show>
             {toVisibleNewlines(e().pre_src)}
           </div>
-          <textarea
-            ref={dstRef}
+          <MultilineTextarea
+            ref={(el) => (dstRef = el)}
             class="entry-dst-input"
             data-index={e().index}
             rows="2"
             value={draftDst()}
-            onInput={(ev) => {
-              setDraftDst(ev.currentTarget.value);
+            onInput={(v) => {
+              setDraftDst(v);
               // 打字时即标记"未保存"，避免脏指示滞后到失焦才出现
+              // （Enter 插入换行走同一回调，换行后同样立即标记）
               if (appState.activeFilePath) markDirty(appState.activeFilePath);
             }}
             onFocus={() => props.onFocusChange?.(true)}
@@ -193,18 +195,6 @@ export function EntryCard(props: {
               // 失焦时把译文草稿提交到内存（实时进入 entries），保存由用户手动触发
               props.onFieldChange("pre_dst", draftDst());
               props.onFocusChange?.(false);
-            }}
-            onKeyDown={(e) => {
-              if (e.key !== "Enter") return;
-              e.preventDefault();
-              const ta = e.currentTarget as HTMLTextAreaElement;
-              const pos = ta.selectionStart;
-              const newVal = ta.value.slice(0, pos) + "\n" + ta.value.slice(ta.selectionEnd);
-              setDraftDst(newVal);
-              if (appState.activeFilePath) markDirty(appState.activeFilePath);
-              requestAnimationFrame(() => {
-                ta.selectionStart = ta.selectionEnd = pos + 1;
-              });
             }}
           />
         </div>

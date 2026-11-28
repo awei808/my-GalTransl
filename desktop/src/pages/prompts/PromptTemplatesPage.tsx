@@ -10,6 +10,7 @@ import {
   deletePromptTemplateOverride,
 } from "../../lib/api/preferences";
 import { getErrorMessage } from "../../lib/errors";
+import { MultilineTextarea } from "../../components/MultilineTextarea";
 
 export function PromptTemplatesPage() {
   const [templates, setTemplates] = createSignal<PromptTemplateInfo[]>([]);
@@ -132,43 +133,21 @@ export function PromptTemplatesPage() {
 
               <div class="pt-field">
                 <label class="pt-label">System Prompt（系统提示词）</label>
-                <textarea
+                <MultilineTextarea
                   class="pt-textarea pt-textarea--system"
                   rows="12"
                   value={systemPrompt()}
-                  onInput={(e) => setSystemPrompt(e.currentTarget.value)}
-                  onKeyDown={(e) => {
-                    if (e.key !== "Enter") return;
-                    e.preventDefault();
-                    const ta = e.currentTarget as HTMLTextAreaElement;
-                    const pos = ta.selectionStart;
-                    const newVal = ta.value.slice(0, pos) + "\n" + ta.value.slice(ta.selectionEnd);
-                    setSystemPrompt(newVal);
-                    requestAnimationFrame(() => {
-                      ta.selectionStart = ta.selectionEnd = pos + 1;
-                    });
-                  }}
+                  onInput={(v) => setSystemPrompt(v)}
                   spellcheck={false}
                 />
               </div>
               <div class="pt-field">
                 <label class="pt-label">User Prompt（用户提示词）</label>
-                <textarea
+                <MultilineTextarea
                   class="pt-textarea pt-textarea--user"
                   rows="12"
                   value={userPrompt()}
-                  onInput={(e) => setUserPrompt(e.currentTarget.value)}
-                  onKeyDown={(e) => {
-                    if (e.key !== "Enter") return;
-                    e.preventDefault();
-                    const ta = e.currentTarget as HTMLTextAreaElement;
-                    const pos = ta.selectionStart;
-                    const newVal = ta.value.slice(0, pos) + "\n" + ta.value.slice(ta.selectionEnd);
-                    setUserPrompt(newVal);
-                    requestAnimationFrame(() => {
-                      ta.selectionStart = ta.selectionEnd = pos + 1;
-                    });
-                  }}
+                  onInput={(v) => setUserPrompt(v)}
                   spellcheck={false}
                 />
               </div>

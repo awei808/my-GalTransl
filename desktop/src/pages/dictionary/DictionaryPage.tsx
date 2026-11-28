@@ -1,5 +1,6 @@
 import { createSignal, createEffect, createMemo, untrack, For, Index, Show, onCleanup } from "solid-js";
 import type { JSX } from "solid-js";
+import { MultilineTextarea } from "../../components/MultilineTextarea";
 import { sendLog } from "../../lib/api/log";
 import { registerGlobalSave, unregisterGlobalSave } from "../../lib/globalSave";
 import type { GlobalSaveEntry } from "../../lib/globalSave";
@@ -1537,25 +1538,11 @@ export function DictionaryPage() {
                   </div>
                 }
               >
-                <textarea
+                <MultilineTextarea
                   class="dict-textarea"
                   ref={(el) => (_taRef = el)}
                   value={draftText()}
-                  onInput={(e) => onDictChange(e.currentTarget.value)}
-                  onKeyDown={(e) => {
-                    // isComposing：输入法组合中按 Enter 是确认候选词，不触发换行插入
-                    if (e.key !== "Enter" || e.isComposing) return;
-                    e.preventDefault();
-                    const ta = e.currentTarget as HTMLTextAreaElement;
-                    const pos = ta.selectionStart;
-                    const before = ta.value.slice(0, pos);
-                    const after = ta.value.slice(ta.selectionEnd);
-                    const newVal = before + "\n" + after;
-                    setDraftText(newVal);
-                    requestAnimationFrame(() => {
-                      ta.selectionStart = ta.selectionEnd = pos + 1;
-                    });
-                  }}
+                  onInput={(v) => onDictChange(v)}
                   spellcheck={false}
                 />
               </Show>
