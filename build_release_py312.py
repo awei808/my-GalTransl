@@ -201,6 +201,33 @@ def get_frontend_version() -> str:
         return ""
 
 
+def get_pkg_json_version() -> str:
+    """从 desktop/package.json 读取项目版本，用于与后端版本一致性校验。"""
+    try:
+        data = json.loads((DESKTOP_DIR / "package.json").read_text(encoding="utf-8"))
+        return str(data.get("version") or "")
+    except (OSError, ValueError):
+        return ""
+
+
+def get_lock_versions() -> list[str]:
+    """从 desktop/package-lock.json 读取项目版本，共两处：顶层 version 与 packages[""].version。
+
+    npm 不会自动同步项目自身 version（lock 历史上曾整体落后于 package.json），
+    故两处都需参与一致性校验。返回按 [顶层, packages[""]] 顺序的列表，
+    字段缺失以空串占位；解析失败或文件缺失返回空列表，由调用方决定告警口径。
+    """
+    try:
+        data = json.loads((DESKTOP_DIR / "package-lock.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    top = str(data.get("version") or "")
+    packages = data.get("packages")
+    root_pkg = packages.get("") if isinstance(packages, dict) else None
+    inner = str(root_pkg.get("version") or "") if isinstance(root_pkg, dict) else ""
+    return [top, inner]
+
+
 VERSION = get_version()
 BUILD_NAME = f"GalTransl_{VERSION}_win"
 BUILD_DIR = RELEASE_DIR / BUILD_NAME
@@ -1447,6 +1474,18 @@ def preflight(args) -> None:
     fe_ver = get_frontend_version()
     if fe_ver and fe_ver != VERSION:
         log_warn(f"前后端版本不一致: 后端 v{VERSION} vs 前端 v{fe_ver}（发布包名以后端为准）")
+
+    # package.json / package-lock.json 版本漂移（P1-2 补充）：同为警告级，不阻断。
+    # lock 的项目版本分顶层与 packages[""] 两处，两处齐全且均与后端一致才算通过
+    pkg_ver = get_pkg_json_version()
+    if pkg_ver and pkg_ver != VERSION:
+        log_warn(f"前后端版本不一致: 后端 v{VERSION} vs desktop/package.json v{pkg_ver}")
+
+    lock_vers = get_lock_versions()
+    if len(lock_vers) != 2 or not all(lock_vers):
+        log_warn('desktop/package-lock.json 项目版本字段缺失或解析失败（应含顶层与 packages[""] 两处 version）')
+    elif any(v != VERSION for v in lock_vers):
+        log_warn(f"前后端版本不一致: 后端 v{VERSION} vs desktop/package-lock.json v{'/'.join(lock_vers)}")
 
 
 # ─── 主流程 ─────────────────────────────────────────────
