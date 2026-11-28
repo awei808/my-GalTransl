@@ -258,7 +258,7 @@ if __name__ == "__main__":
 
 | 文件 | 职责 |
 |---|---|
-| `__init__.py` | 包入口：`LOGGER` 日志器、版本号（`GALTRANSL_VERSION`）、目录常量、`TRANSLATOR_SUPPORTED` 翻译器清单、`LANG_SUPPORTED` 语言表、启动更新检查线程 |
+| `__init__.py` | 包入口：`LOGGER` 日志器、版本号（`GALTRANSL_VERSION`）、目录常量、`TRANSLATOR_SUPPORTED` 翻译器清单（每项 zh-cn/en 长描述 + `label`/`group`/`order` 展示元数据，经 `/api/translators` 下发，前端派生渲染）、`LANG_SUPPORTED` 语言表、启动更新检查线程 |
 | `__main__.py` | CLI 入口：`argparse` 解析 `--project_dir/--translator/--debug-level/--language` 并调用 `Service.run_job()` |
 | `server.py` | **HTTP REST 服务器**（`ThreadingHTTPServer`，默认 127.0.0.1:12333）。项目管理、任务调度、运行时状态、缓存/字典/人名表读写等全部端点；内含单页 Web UI（`INDEX_HTML`） |
 | `server_search.py` | 检索层：缓存条目/原始脚本/字典词条/文件与批次元数据的只读检索（MCP 与 HTTP 共用） |
@@ -437,7 +437,7 @@ if __name__ == "__main__":
 | GET | `/` | 内嵌单页 Web UI |
 | GET | `/api/version` | 版本号 |
 | GET | `/api/version/check` | 版本 + 最新版本 + `update_available` |
-| GET | `/api/translators` | 支持的翻译引擎列表（隐藏 show-plugs/dump-name） |
+| GET | `/api/translators` | 支持的翻译引擎列表；每项 `{name, description, label?, group?, order?}`（label/group/order 展示元数据单源，见 `TRANSLATOR_SUPPORTED`），隐藏清单唯一真源 `UtilityEngines.HIDDEN_TRANSLATORS` |
 | GET | `/api/jobs` | 翻译任务历史 |
 | GET | `/api/jobs/:job_id` | 单个任务详情（404 兜底） |
 | POST | `/api/jobs` | 提交翻译任务 `{project_dir, config_file_name, translator, backend_profile?, backend_profile_data?, prompt_template_overrides?, file_filter?, config_overrides?}`（返回 202；file_filter 为文件子集，config_overrides 为点分键配置覆盖） |
