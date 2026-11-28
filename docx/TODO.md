@@ -7,19 +7,17 @@
 - **修复/改进轮串行防线遗留项**（主体「id 无对应性校验」已修复：三处解析方法 `BaseSparseFixRound._parse_fix_response` / `BaseDetectRound._parse_fix_response` / `_parse_confirm_response` 均已加锚点↔id 配对校验 + `BaseSparseFixRound` 相邻句相似度串行守卫 `_neighbor_serial_hit`（阈值类属性 `_serial_guard_ratio` 默认 0.8，None 关闭）；历史错位 alt（如魔王的地下要塞2 サファイア＿１６ 的 581/585/586/602）仍留在缓存待人工清理）
   - ③ 孤儿 alt 清理/对账：被取消任务遗留的 alt——正常收尾任务的修复报告已持久化并回填 cache_path（4cfc2f3a），但取消任务的报告与孤儿 alt 清理/按报告对账标记仍缺（实测グラス＿05 idx47 的 alt 为「位置异常：第N行」类元文字、グリエッタ＿12 alt174/176 含未翻译日文残留）。
   - ④ 评估回显重排换行口径是否收紧：回显等价比较对「模型照抄当前译文但重排换行」仍漏判（`utils.py canonicalize_newlines` 不折字面 `\n` 属刻意取舍），产生大量仅重排换行的 alt。
-- **[测试偶发] `test_project_init_import` 两用例在 xdist 全量下偶发失败**（`test_import_unknown_project_400` / `test_init_requires_token`，4 次全量出现 1 次；单文件跑与跨文件组合跑均无法复现）。嫌疑：part2 e2e 曾提交真实 dump-name 后台任务线程跨测试类存活（该 POST 用例已跳过），再复现需抓完整断言输出定位。
+- **[测试偶发] reload 型鉴权/端点测试在 xdist 全量下偶发失败**（两起：①波二 `test_project_init_import` 的 unknown_400/init_requires_token；②波五 `test_project_init_import::test_import_requires_token` + `test_endpoint_negative::test_post_with_wrong_token_rejected`；单文件与组合跑均无法复现）。共性：这些测试类都「env 设 token + importlib.reload(_server_mod) + ThreadingHTTPServer」——嫌疑机制是 `ThreadingHTTPServer` 的 daemon handler 线程在 tearDownClass shutdown 后仍存活，与下一测试类的 reload 竞态。修法方向：统一测试 harness 等待在途 handler 线程退出（或 daemon_threads=False + shutdown(wait)），收敛进公共 fixture；再复现需抓完整断言输出定位。
 
 # 存在且上线前必须修复的bug/值得优化项
 
-- 输入框代码不复用，需优化
 - **新建项目向导需持续跟进新流程**
 - **命令行参数持续支持和完善**
 - **toast 提示覆盖不完全**（文件级开始/出错/完成 toast 已提升为全局 tracker 跨重挂去重，其余场景覆盖面待补）
-- `GalTransl/Backend/context.py` 的 `ensure_global_prompt_loaded`（:20 起）无锁：if 后为同步段、无 await，多 worker 共享同一 ForFileMetaData 实例（LLMTranslate.py 创建单实例），依赖「同步段内无 await 不切换协程」不变式。存量问题，非本次改动引入。
 - 项目中不止一处有版本号，需统一控制：0.7.0 起 `__init__.py`/`package.json`/`package-lock.json`/`tauri.conf.json` 已同步且构建脚本 preflight 全部纳入一致性校验（警告级）；`Cargo.toml`/`Cargo.lock` 仍靠发版时手工同步，构建校验未覆盖
 - [发布说明] d7a5833 后，以字面 `<br>` 为换行约定的项目行为有变化（缓存与输出现在是真实换行而非 `<br>`），建议写进更新日志
 - [发布说明] `gpt.chatMode: single` 已推广至修复/改进轮（fix/brfix/jpfix/banfix/improve）：此前该配置仅影响翻译轮，修复轮恒为多轮；现在 single 项目的修复轮每批也改为独立完整请求（不建立会话），token 消耗会上升，建议写进更新日志
-- 各阶段的独立 API 页应放在 API 设置页；独立 API 后的可用性检测逻辑不完善
+- [发布说明] 多行输入框 Enter 插入换行统一补齐输入法防护：此前 5 处（项目设置外部信息、提示词模板×2、译文编辑器、校对页展开字段）在输入法组合中按 Enter 会误插换行，现已与其它输入框一致（组合中的 Enter 仅确认候选词）
 
 # 未来的大更新项
 
@@ -36,7 +34,6 @@
   - Python 侧开发环境与构建环境不一致：openai 2.45（开发）vs 3.37（构建环境）、httpx-aiohttp 0.1.12 vs 0.2.0、pyreqwest 0.12.0 vs 0.12.2
   - 冗余依赖：tiktoken、fasttext-predict
   - Rust 声明滞后
-- 输入框换行逻辑未提取成公用代码
 - 基类架构不完善，且后端文件架构不一致
 - [测试卫生] 端点测试族（test_fix_report_endpoint / test_cache_recheck_all / test_reveal_endpoint 等约 8+ 个文件）在 setUpClass 写 `GALTRANSL_WORKSPACE_ROOT` 等环境变量且 tearDownClass 不清理、临时目录不 rmtree——全量并行下靠 xdist 文件亲和未暴露冲突，长期应统一收敛为公共 fixture 隔离
 
