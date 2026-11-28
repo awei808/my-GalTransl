@@ -387,6 +387,13 @@
   margin-top: 4px;
 }
 
+/* 大阶段独立 API 检测结果：单阶段可用（绿）；失败复用 .settings-error，跳过复用 .settings-hint */
+.settings-check-ok {
+  font-size: var(--font-sm);
+  color: var(--color-status-success);
+  margin-top: 4px;
+}
+
 /* ── MCP 门禁 / 工具开关 ── */
 /* 列布局变体：标签独占一行，hint/工具列表换行排在其下 */
 .settings-field--column {
@@ -395,6 +402,7 @@
 
 .settings-field--column > .settings-hint,
 .settings-field--column > .settings-error,
+.settings-field--column > .settings-check-ok,
 .settings-field--column > .mcp-tool-toolbar,
 .settings-field--column > .mcp-tool-group {
   width: 100%;
