@@ -366,6 +366,18 @@ class McpNameResolutionWithRegistryTests(unittest.TestCase):
         self.assertNotIn("已删除", by_name)
         self.assertEqual(result["total"], len(result["projects"]))
 
+    def test_corrupt_registry_does_not_break_list_projects(self) -> None:
+        # 登记文件损坏：list_projects 不得报错，登记来源被忽略，workspace 扫描照常
+        with open(self.registry_path, "w", encoding="utf-8") as f:
+            f.write("{broken")
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            result = call_mcp_tool("galtransl_list_projects", {})
+        by_name = {p["name"]: p for p in result["projects"]}
+        # 外部项目目录就在工作区根下，改以 workspace 来源出现；失效登记不复活
+        self.assertEqual(by_name["外部项目"]["source"], "workspace")
+        self.assertNotIn("已删除", by_name)
+        self.assertEqual(result["total"], len(result["projects"]))
+
     def test_registry_name_wins_over_same_name_workspace_dir(self) -> None:
         # 登记表与工作区根下存在同名但不同目录的项目：解析优先取登记表（最近使用）条目
         ws_same_name = os.path.join(self.tmp, "wsroot", "外部项目")

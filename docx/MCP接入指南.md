@@ -155,7 +155,7 @@ pip install "mcp>=2.0,<3.0"
 | `galtransl_lookup_name` | 查译名表（`name替换表.csv/xlsx`） |
 | `galtransl_search_logs` | 按关键词检索日志，返回绝对行号 |
 | `galtransl_list_problems` | 列出带问题标记的缓存条目 |
-| `galtransl_list_projects` | 列出工作区下可识别的项目 |
+| `galtransl_list_projects` | 列出可用项目（`known_projects.json` 已登记 + 工作区根下可识别的目录） |
 | `galtransl_get_project_overview` | 项目概览（目标语言、每请求条数、注入块开关、流水线阶段） |
 | `galtransl_read_translation_file` | 读取缓存文件条目（分页） |
 | `galtransl_read_source_script` | 读取原始脚本文件条目（分页） |
