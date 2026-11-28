@@ -6,7 +6,12 @@ ForFileMetaData、ForBatchMetaData、ForPlotRouteMap）。本模块把这些共�
 模块级函数，调用方传入引擎实例，函数读写实例的 pj_config / _global_prompt* /
 _plot_route_map* 属性。这样：
   1) 行为以"当前各后端实现为准"保留（注入检查、惰性/非惰性路线图加载均按调用方选择）；
-  2) 重复代码收口，未来调整全局提示词加载逻辑只需改一处。
+  2) 重复代码收口，未来调整全局提示词加载逻辑只需改一处；
+  3) 并发口径：引擎实例按任务创建，本模块全部调用链都跑在任务事件循环的
+     worker 协程上（无跨线程共享），因此各函数必须保持纯同步——同步段内无
+     await 即原子；loaded 标志在载入完成后置位，若未来误入 await，最坏只是
+     双读一次文件（结果一致），不会出现另一协程拿到半成品。护栏见
+     tests/test_context_ensure_concurrency.py。
 """
 
 from __future__ import annotations
@@ -26,14 +31,14 @@ def ensure_global_prompt_loaded(engine: Any, tag: str) -> None:
     """
     if engine._global_prompt_loaded:
         return
-    engine._global_prompt_loaded = True
     # 优先从 projectConfig 读取已注入的全局提示词
     explicit = getattr(engine.pj_config, "global_prompt", None)
     if isinstance(explicit, dict):
         engine._global_prompt = explicit
         LOGGER.debug(f"[{tag}] 使用已注入的 GlobalPrompt（来自流水线）")
+        engine._global_prompt_loaded = True
         return
-    # 否则尝试从缓存文件加载
+    # 单事件循环下同步段不切换协程，check-then-set 原子；本函数须保持纯同步
     try:
         from GalTransl.Backend.ForGlobalPrompt import load_global_prompt
         engine._global_prompt = load_global_prompt(engine.pj_config)
@@ -42,13 +47,15 @@ def ensure_global_prompt_loaded(engine: Any, tag: str) -> None:
     except Exception as e:
         LOGGER.debug(f"[{tag}] 载入 GlobalPrompt 失败：{e}")
         engine._global_prompt = None
+    # 载入完成后再置位：未来若误入 await，最坏只是双读一次文件，不会拿到半成品
+    engine._global_prompt_loaded = True
 
 
 def ensure_plot_route_map_loaded(engine: Any, tag: str) -> None:
     """惰性载入 PlotRouteMap.json（仅执行一次）。"""
     if engine._plot_route_map_loaded:
         return
-    engine._plot_route_map_loaded = True
+    # 单事件循环下同步段不切换协程，check-then-set 原子；本函数须保持纯同步
     try:
         from GalTransl.Backend.ForPlotRouteMap import load_plot_route_map
         engine._plot_route_map = load_plot_route_map(engine.pj_config)
@@ -57,6 +64,8 @@ def ensure_plot_route_map_loaded(engine: Any, tag: str) -> None:
     except Exception as e:
         LOGGER.debug(f"[{tag}] 载入 PlotRouteMap 失败：{e}")
         engine._plot_route_map = None
+    # 载入完成后再置位：未来若误入 await，最坏只是双读一次文件，不会拿到半成品
+    engine._plot_route_map_loaded = True
 
 
 def _selective_characters(engine: Any, tag: str, filename: str) -> Optional[list]:
