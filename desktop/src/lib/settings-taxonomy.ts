@@ -27,14 +27,14 @@ export interface TaxonomySubsection {
   keys: string[];
 }
 
-/** 项目设置页：固定卡片类型（由 ProjectConfigPage 专用的自定义控件渲染，不入通用列表） */
+/** 项目设置页：固定卡片类型（由 ProjectConfigPage 专用的自定义控件渲染，不入通用列表）。
+ * 注：「大阶段独立 API」（stageBackends）卡片已迁至程序设置页（SettingsPage），不再属于本表。 */
 export type FixedCardKind =
   | "translationGuideline"
   | "externalInfo"
   | "problemAnalyze"
   | "pipelineSteps"
-  | "afterTranslation"
-  | "stageBackends";
+  | "afterTranslation";
 
 /** 项目设置页：一级分类（section） */
 export interface TaxonomySection {
@@ -88,8 +88,8 @@ export const PROJECT_SETTINGS_TAXONOMY: TaxonomySection[] = [
         ],
       },
     ],
-    // 大阶段独立 API 卡片：元数据/翻译/AI初步处理 各自接入不同 API 配置
-    fixedCards: ["stageBackends"],
+    // 「大阶段独立 API」卡片已迁至程序设置页（SettingsPage）的 AI API 区，
+    // 通用列表仍会跳过 common.stageBackends.*（isOmittedFromList），避免重复渲染
   },
   {
     title: "翻译后端-全局提示词",

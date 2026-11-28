@@ -484,7 +484,8 @@ if __name__ == "__main__":
 | GET | `/runtime` | 实时运行时快照（**建议 2~3s 轮询**） |
 | POST | `/runtime/notices/clear` | 清除未读提示 |
 | POST | `/stop` | 停止当前翻译任务 |
-| POST | `/check-model` | 校验模型可用性 `{translator, config_file_name, backend_profile?}` |
+| POST | `/check-model` | 校验模型可用性 `{translator, config_file_name, backend_profile?}`；返回含 `stages[]`（common.stageBackends 各阶段独立检测结果，主检测不适用/无 token 的提前返回分支也会附带） |
+| POST | `/check-stage-models` | 独立检测 common.stageBackends 各阶段引用的 API 配置可用性 `{config_file_name?}`（设置页入口，无需选引擎；返回 `{ok, stages, message}`，同一 profile 只探活一次） |
 | POST | `/check-batch-size` | 批次划分预检，计算最大可自然划分行数并返回超限文件 |
 | POST | `/build/validate` | 构建前校验（仅提示不阻断） |
 | POST | `/build-output` / `/build-output/:filename` | 从缓存构建输出文件（全量或指定文件） |

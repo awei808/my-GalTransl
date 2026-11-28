@@ -143,16 +143,41 @@ async def _check_model_availability(
         if (using_profile and backend_profile)
         else ("全局 API 配置" if using_profile else "项目配置")
     )
+    # 主配置对应的 profile 名（阶段检测的同名跳重依据；主检测未真实探活的
+    # 提前 return 分支传空串，保证同名阶段仍会被真实检测，不误报「跳过」）
+    main_profile_name = backend_profile if (using_profile and backend_profile) else ""
+
+    async def _with_stage_results(result: dict[str, Any], checked_main: bool) -> dict[str, Any]:
+        """把 stageBackends 各阶段检测结果并入返回值（提前 return 分支也要带上）。
+
+        阶段检测异常只记告警、不吞掉主检测结果（主结果已算出，500 反而丢失信息）。
+        """
+        try:
+            if checked_main:
+                stages = await _check_stage_model_availability(cfg, translator, main_profile_name)
+            else:
+                stages = await _check_stage_model_availability(cfg, translator, "")
+        except Exception as exc:
+            LOGGER.warning(f"阶段独立 API（stageBackends）检测失败，跳过附加结果: {exc}")
+            return result
+        if stages:
+            result["stages"] = stages
+        return result
 
     if not any(frag in translator for frag in NEED_OpenAITokenPool):
-        return {
-            "ok": True,
-            "applicable": False,
-            "available": 0,
-            "total": 0,
-            "engine": translator,
-            "message": "该后端为本地 / 特殊端点，无需 API token 检测",
-        }
+        # 主后端为本地 / 特殊端点时主检测不适用，但各阶段独立 API 是 OpenAI 兼容
+        # 配置的引用，仍需逐一检测（0.6.x 缺口：此前此分支直接 return，阶段检测被跳过）
+        return await _with_stage_results(
+            {
+                "ok": True,
+                "applicable": False,
+                "available": 0,
+                "total": 0,
+                "engine": translator,
+                "message": "该后端为本地 / 特殊端点，无需 API token 检测",
+            },
+            checked_main=False,
+        )
 
     # 先读原始 token 列表，区分「配置中无 token」与「token 全是示例/不可用」
     raw_tokens = (
@@ -164,39 +189,48 @@ async def _check_model_availability(
     real_count = len(raw_tokens) - example_count
 
     if len(raw_tokens) == 0:
-        return {
-            "ok": False,
-            "applicable": True,
-            "available": 0,
-            "total": 0,
-            "engine": translator,
-            "message": (
-                f"{token_src} 中没有 token。请到「API 配置」页添加真实 API Key"
-                if using_profile
-                else "未配置 AI 令牌：请到「API 配置」页添加全局 API Key，再返回此处检测"
-            ),
-        }
+        return await _with_stage_results(
+            {
+                "ok": False,
+                "applicable": True,
+                "available": 0,
+                "total": 0,
+                "engine": translator,
+                "message": (
+                    f"{token_src} 中没有 token。请到「API 配置」页添加真实 API Key"
+                    if using_profile
+                    else "未配置 AI 令牌：请到「API 配置」页添加全局 API Key，再返回此处检测"
+                ),
+            },
+            checked_main=False,
+        )
     if real_count == 0 and example_count > 0:
-        return {
-            "ok": False,
-            "applicable": True,
-            "available": 0,
-            "total": example_count,
-            "engine": translator,
-            "message": f"{token_src} 中 {example_count} 个 token 均为示例 key（含 -example-），不会被使用。请替换为真实 API Key",
-        }
+        return await _with_stage_results(
+            {
+                "ok": False,
+                "applicable": True,
+                "available": 0,
+                "total": example_count,
+                "engine": translator,
+                "message": f"{token_src} 中 {example_count} 个 token 均为示例 key（含 -example-），不会被使用。请替换为真实 API Key",
+            },
+            checked_main=False,
+        )
 
     token_pool = COpenAITokenPool(cfg, translator)
     total = len(token_pool.tokens)
     if total == 0:
-        return {
-            "ok": False,
-            "applicable": True,
-            "available": 0,
-            "total": 0,
-            "engine": translator,
-            "message": "Token 池构建结果为空，请检查 token 格式是否正确",
-        }
+        return await _with_stage_results(
+            {
+                "ok": False,
+                "applicable": True,
+                "available": 0,
+                "total": 0,
+                "engine": translator,
+                "message": "Token 池构建结果为空，请检查 token 格式是否正确",
+            },
+            checked_main=False,
+        )
     await token_pool.checkTokenAvailablity(**_availability_check_limits(token_pool))
     available = len(token_pool.tokens)
     result = {
@@ -211,12 +245,7 @@ async def _check_model_availability(
             else f"所有 {total} 个 token 均不可用（endpoint 无响应或 key 无效）"
         ),
     }
-    stages = await _check_stage_model_availability(
-        cfg, translator, backend_profile if (using_profile and backend_profile) else ""
-    )
-    if stages:
-        result["stages"] = stages
-    return result
+    return await _with_stage_results(result, checked_main=True)
 
 
 _STAGE_CHECK_SKIP_MESSAGE = "与已检测的 API 配置相同，跳过重复检测"
@@ -439,6 +468,42 @@ async def _check_stage_model_availability(
             available=available, total=total,
         ))
     return results
+
+
+async def _check_stage_backends_standalone(
+    project_dir: str, config_file_name: str
+) -> dict[str, Any]:
+    """独立检测 common.stageBackends 各阶段引用的 API 配置可用性。
+
+    设置页入口：无需选择翻译引擎（各阶段引用的是全局 API 配置的
+    OpenAI-Compatible 段，与主后端是否适用 token 检测无关）。复用
+    _check_stage_model_availability 的逐阶段探活与错误口径；无同名主配置
+    可跳重，同一 profile 被多个阶段引用时仅在首次真实探活。
+
+    Returns:
+        {"ok": bool, "stages": [...], "message": str}：
+        ok 为全部已检测阶段均可用（未配置任何阶段时恒为 True）；
+        stages 为空表示项目未配置阶段独立 API。
+    """
+    resolved_config = config_file_name
+    if not os.path.isfile(os.path.join(project_dir, config_file_name)):
+        for candidate in ("config.inc.yaml", "config.yaml"):
+            if os.path.isfile(os.path.join(project_dir, candidate)):
+                resolved_config = candidate
+                break
+    try:
+        cfg = CProjectConfig(project_dir, resolved_config)
+        cfg.non_interactive = True
+    except Exception as exc:
+        return {
+            "ok": False,
+            "stages": [],
+            "message": f"无法加载项目配置文件（{resolved_config}），请检查配置是否存在：{exc}",
+        }
+    stages = await _check_stage_model_availability(cfg, "", "")
+    ok = all(s.get("ok") for s in stages)
+    message = "" if stages else "未配置任何阶段独立 API（common.stageBackends），无需检测"
+    return {"ok": ok, "stages": stages, "message": message}
 
 
 # Global backend profiles helpers

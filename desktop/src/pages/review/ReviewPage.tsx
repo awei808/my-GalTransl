@@ -223,7 +223,7 @@ export function ReviewPage() {
     (ta as HTMLTextAreaElement).value = newVal;
     ta.dispatchEvent(new InputEvent("input", { bubbles: true }));
     requestAnimationFrame(() => {
-      (ta as HTMLTextAreaElement).selectionStart = (ta as HTMLTextAreaElement).selectionEnd = pos + 1;
+      el.selectionStart = el.selectionEnd = r.caret;
     });
   }
 
@@ -1792,7 +1792,7 @@ export function ReviewPage() {
             <Show when={reviewMode() === "translate"}>
               <span
                 class="review-ai-hint"
-                title="AI 精修：双击条目空白处，让 AI 依据原文、当前译文与上下文给出改进译文，采纳后写入备选译文。所用后端取项目设置「人工校对时 AI 精修」(common.stageBackends.proofread)，留空则跟随任务主配置。"
+                title="AI 精修：双击条目空白处，让 AI 依据原文、当前译文与上下文给出改进译文，采纳后写入备选译文。所用后端取设置页「大阶段独立 API 接入」中的「人工校对时 AI 精修」(common.stageBackends.proofread)，留空则跟随任务主配置。"
               >
                 ✦ AI 精修
               </span>

@@ -118,6 +118,7 @@ from GalTransl.server_backend import (
     _build_prompt_templates_payload,
     _check_model_availability,
     _check_stage_model_availability,
+    _check_stage_backends_standalone,
     _STAGE_CHECK_SKIP_MESSAGE,
     _SuggestConfigError,
     _REVIEW_SUGGEST_LOCK,

@@ -42,9 +42,21 @@ export type ModelCheckStageResult = {
   stage: string;
   profile: string;
   ok: boolean;
+  /** 本地/特殊端点无需检测时为 false（阶段检测恒为 true，保留字段对齐主结果） */
+  applicable?: boolean;
+  /** -1 表示与本次检测中已探活的配置相同，跳过重复探测 */
   available: number;
   total: number;
   message: string;
+};
+
+/** POST /api/projects/:id/check-stage-models 返回（设置页 stageBackends 独立检测） */
+export type StageModelsCheckResult = {
+  /** 全部已检测阶段均可用；未配置任何阶段时恒为 true */
+  ok: boolean;
+  stages: ModelCheckStageResult[];
+  /** stages 为空时的提示（未配置）；检测失败的整体原因 */
+  message?: string;
 };
 
 /** 批次划分预检结果（POST /api/projects/:id/check-batch-size 返回） */

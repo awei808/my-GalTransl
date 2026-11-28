@@ -1,4 +1,4 @@
-import { createSignal, For, Show, Switch, Match, createEffect, onCleanup, onMount } from "solid-js";
+import { createSignal, For, Show, Switch, Match, createEffect, onCleanup } from "solid-js";
 import { appState, setAppState, getActiveConfigFileName, navigateTo } from "../../stores/appStore";
 import { toast } from "../../stores/toastStore";
 import { getErrorMessage } from "../../lib/errors";
@@ -10,10 +10,8 @@ import {
   fetchTranslationGuidelines,
   fetchPlugins,
   fetchProblemTypeCatalog,
-  fetchPipelineStages,
 } from "../../lib/api/general";
-import { fetchBackendProfiles, BACKEND_PROFILES_CHANGE_EVENT } from "../../lib/api/preferences";
-import type { ProblemTypeInfo, PipelineStageInfo } from "../../lib/api/types";
+import type { ProblemTypeInfo } from "../../lib/api/types";
 import { classifyKeys } from "../../lib/settings-taxonomy";
 import type { FixedCardKind } from "../../lib/settings-taxonomy";
 import { parseAfterTranslation, validateAfterTranslation } from "../../lib/afterTranslation";
@@ -24,7 +22,6 @@ import {
 } from "../../lib/pipelineSteps";
 import type { PipelineStep } from "../../lib/pipelineSteps";
 import { FALLBACK_STAGES } from "../../lib/pipelineStages";
-import { buildStageBackendFields } from "../../lib/stageBackendFields";
 import { AfterTranslationOrderEditor } from "../../components/AfterTranslationOrderEditor";
 import { PipelineStepsEditor } from "../../components/PipelineStepsEditor";
 import { Icon } from "../../components/icons";
@@ -62,8 +59,6 @@ const DYNAMIC_MAX_KEY = "common.gpt.dynamicNumPerRequestTranslate.max";
 // BaseTranslate 用 getKey("gpt.translation_guideline") 加载规范（见 GalTransl/Backend/BaseTranslate.py），
 // 因此此处必须用带 common. 前缀的扁平键，否则选择会被后端忽略。
 const GUIDELINE_KEY = "common.gpt.translation_guideline";
-// 大阶段独立 API 卡片的字段清单：由后端阶段清单（/api/pipeline-stages）派生，顺序即阶段顺序。
-// 派生逻辑见 lib/stageBackendFields.ts（后端不可达时退回旧 4 键，保证界面可用）。
 const HIDDEN_CONFIG_KEYS = new Set<string>([
   "common.gpt.dynamicNumPerRequestTranslate.min",
   "common.gpt.dynamicNumPerRequestTranslate.max",
@@ -352,7 +347,8 @@ function isOmittedFromList(key: string): boolean {
   if (REMOVED_CONFIG_KEYS.has(key)) return true;
   if (LIST_OMITTED_KEYS.has(key)) return true;
   if (key === GUIDELINE_KEY) return true;
-  // 大阶段独立 API：由「翻译后端总设置」的专用卡片渲染（common.stageBackends 嵌套对象展平后的各键）
+  // 大阶段独立 API：已迁至程序设置页（SettingsPage 的 AI API 区）专用卡片渲染与检测，
+  // 此处仍需跳过（common.stageBackends 嵌套对象展平后的各键），避免在通用列表重复出现
   if (key.startsWith("common.stageBackends.")) return true;
   return false;
 }
@@ -571,8 +567,6 @@ const FIXED_CARD_SEARCH_TEXT: Record<FixedCardKind, string> = {
     "流水线阶段顺序 internals.pipeline.steps 执行顺序 阶段 校验 压缩 术语表 文件级元数据 剧情路线图 全局分析 批次划分 翻译执行 修复改进",
   afterTranslation:
     "翻译后处理后端 阶段8 执行顺序 common.gpt.afterTranslation improve brfix jpfix banfix semcheck fix 备选译文 疑似错误",
-  stageBackends:
-    "大阶段独立 API 接入 common.stageBackends API 配置 元数据阶段 翻译执行 修复改进 全局分析 术语表 文件级元数据 剧情路线图 批次划分 校对精修 AI 精修 人工校对 proofread 跟随任务主配置",
   problemAnalyze:
     "问题检测 problemAnalyze 检测项 平均分句长度阈值 单句过长 定语过长 状语过长 H场景 阈值 启用检测项",
 };
@@ -596,59 +590,6 @@ export function ProjectConfigPage() {
   const [filePlugins, setFilePlugins] = createSignal<string[]>([]);
   // 当前翻译规范值（响应式读取，供固定卡片展示）
   const guidelineCurrent = () => String(getValue(GUIDELINE_KEY) ?? "");
-
-  // ── 大阶段独立 API（stageBackends）：全局 API 配置名下拉选项 ──
-  const [backendProfileNames, setBackendProfileNames] = createSignal<string[]>([]);
-
-  onMount(() => {
-    void loadBackendProfileNames();
-    void loadPipelineStages();
-  });
-
-  async function loadPipelineStages() {
-    try {
-      const data = await fetchPipelineStages();
-      setPipelineStages(data.stages ?? []);
-    } catch {
-      // 后端不可达时保持空数组 → stageBackendFields 退回旧 4 键，界面仍可用
-      setPipelineStages([]);
-    }
-  }
-
-  async function loadBackendProfileNames() {
-    try {
-      const data = await fetchBackendProfiles();
-      setBackendProfileNames(Object.keys(data.profiles || {}).sort());
-    } catch {
-      setBackendProfileNames([]);
-    }
-  }
-
-  // 「API 配置」页增删改名后刷新本页下拉选项（与配置编辑互不影响）
-  createEffect(() => {
-    const handler = () => void loadBackendProfileNames();
-    window.addEventListener(BACKEND_PROFILES_CHANGE_EVENT, handler);
-    onCleanup(() => window.removeEventListener(BACKEND_PROFILES_CHANGE_EVENT, handler));
-  });
-
-  /** 读取 common.stageBackends 对象（缺省/类型异常时按空对象处理） */
-  const stageBackendsValue = (): Record<string, string> => {
-    const v = getValue("common.stageBackends");
-    if (v && typeof v === "object" && !Array.isArray(v)) {
-      const rec = v as Record<string, ConfigValue>;
-      const out: Record<string, string> = {};
-      for (const [k, val] of Object.entries(rec)) {
-        if (typeof val === "string") out[k] = val;
-      }
-      return out;
-    }
-    return {};
-  };
-
-  /** 写入单个阶段的 API 配置名（空串 = 跟随任务主配置） */
-  function setStageBackend(stage: string, name: string) {
-    setValue("common.stageBackends", { ...stageBackendsValue(), [stage]: name });
-  }
 
   // ── 大分组折叠状态（localStorage 持久化，版本化 key 便于后续增删分区自动失效） ──
   const PC_COLLAPSE_STORAGE_KEY = "galtransl.project-config.collapse.v2";
@@ -715,23 +656,13 @@ export function ProjectConfigPage() {
     );
   }
 
-  /** 固定卡片是否命中搜索词（静态关键词 + 动态内容：问题类型/阶段字段） */
+  /** 固定卡片是否命中搜索词（静态关键词 + 动态内容：问题类型） */
   function fixedCardMatches(kind: FixedCardKind, q: string): boolean {
     if (FIXED_CARD_SEARCH_TEXT[kind].toLowerCase().includes(q)) return true;
     if (
       kind === "problemAnalyze" &&
       problemTypes().some(
         (pt) => pt.name.toLowerCase().includes(q) || pt.description.toLowerCase().includes(q),
-      )
-    )
-      return true;
-    if (
-      kind === "stageBackends" &&
-      stageBackendFields().some(
-        (f) =>
-          f.label.toLowerCase().includes(q) ||
-          f.desc.toLowerCase().includes(q) ||
-          f.key.toLowerCase().includes(q),
       )
     )
       return true;
@@ -753,9 +684,9 @@ export function ProjectConfigPage() {
       _filterSig = "";
       return base;
     }
-    // 动态内容（问题类型/阶段字段）异步加载完成会改变命中结果：纳入缓存键，
+    // 动态内容（问题类型）异步加载完成会改变命中结果：纳入缓存键，
     // 避免加载完成前搜索按空列表误判未命中并被缓存（直到结构或关键词变化才重算）
-    const sig = `${_groupedSig}#${q}#${problemTypesLoading() ? "L" : "R"}#${pipelineStages().length}`;
+    const sig = `${_groupedSig}#${q}#${problemTypesLoading() ? "L" : "R"}`;
     if (_filterCache && sig === _filterSig) return _filterCache;
     const result: typeof base = [];
     for (const g of base) {
@@ -793,17 +724,6 @@ export function ProjectConfigPage() {
       ];
       const labelHits = thresholdLabels.filter((l) => l.includes(q)).length;
       return Math.max(1, typeHits + labelHits);
-    }
-    if (kind === "stageBackends") {
-      return Math.max(
-        1,
-        stageBackendFields().filter(
-          (f) =>
-            f.label.toLowerCase().includes(q) ||
-            f.desc.toLowerCase().includes(q) ||
-            f.key.toLowerCase().includes(q),
-        ).length,
-      );
     }
     return 1;
   }
@@ -886,9 +806,6 @@ export function ProjectConfigPage() {
   });
 
   // ── 问题检测（problemAnalyze）：已移回项目设置，随「保存配置」按钮统一写回 YAML ──
-  // ── 阶段清单：大阶段独立 API 卡片的字段来源（后端不可达时退回旧 4 键，保证界面可用） ──
-  const [pipelineStages, setPipelineStages] = createSignal<PipelineStageInfo[]>([]);
-  const stageBackendFields = () => buildStageBackendFields(pipelineStages());
   const [problemTypes, setProblemTypes] = createSignal<ProblemTypeInfo[]>([]);
   const [enabledProblemTypes, setEnabledProblemTypes] = createSignal<string[]>([]);
   const [avgThreshold, setAvgThreshold] = createSignal<number | undefined>(undefined);
@@ -1465,18 +1382,7 @@ export function ProjectConfigPage() {
             class="pc-fixed-card__textarea"
             rows="6"
             value={String(getValue("externals.gameInfo") ?? "")}
-            onInput={(e) => setValue("externals.gameInfo", e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key !== "Enter") return;
-              e.preventDefault();
-              const ta = e.currentTarget as HTMLTextAreaElement;
-              const pos = ta.selectionStart;
-              const newVal = ta.value.slice(0, pos) + "\n" + ta.value.slice(ta.selectionEnd);
-              setValue("externals.gameInfo", newVal);
-              requestAnimationFrame(() => {
-                ta.selectionStart = ta.selectionEnd = pos + 1;
-              });
-            }}
+            onInput={(v) => setValue("externals.gameInfo", v)}
             placeholder={"例如：\n游戏名：星之轨迹\n类型：科幻 ADV\n制作：某社\n简介：……"}
             spellcheck={false}
           />
@@ -1587,60 +1493,6 @@ export function ProjectConfigPage() {
             value={order()}
             onChange={(o) => setValue("common.gpt.afterTranslation", o)}
           />
-        </div>
-      );
-    }
-    // kind === "stageBackends"：每大阶段独立 API（元数据/翻译/AI初步处理/校对精修）
-    if (kind === "stageBackends") {
-      const stageValue = () => stageBackendsValue();
-      return (
-        <div class="pc-fixed-card">
-          <div class="pc-fixed-card__head">
-            <span class="pc-label">大阶段独立 API 接入</span>
-            <code class="pc-key">common.stageBackends</code>
-          </div>
-          <p class="pc-note">
-            各阶段可各自使用不同的全局 API 配置（「API 配置」页创建）。默认跟随任务主配置
-            （翻译控制台所选）；元数据类子阶段（全局分析/术语表/文件级元数据/剧情路线图/批次划分）
-            未单独指定时回退到「元数据阶段（旧键）」，旧键也为空则跟随任务主配置。
-            阶段配置里的 proxy 不生效，统一使用任务级代理。引用的配置被删除后任务将启动失败，
-            请同步更新此处。
-          </p>
-          <For each={stageBackendFields()}>
-            {(f) => {
-              const current = () => stageValue()[f.key] ?? "";
-              return (
-                <div class="pc-row" classList={{ "pc-row--reserved": f.reserved }}>
-                  <div class="pc-row-label">
-                    <div class="pc-label-line">
-                      <label class="pc-label" for={`stage-backend-${f.key}`}>
-                        {f.label}
-                      </label>
-                      {f.reserved && <span class="pc-desc">（预留）</span>}
-                    </div>
-                    <p class="pc-desc">{f.desc}</p>
-                  </div>
-                  <div class="pc-row-control">
-                    <select
-                      id={`stage-backend-${f.key}`}
-                      class="field__input pc-input pc-select"
-                      disabled={f.reserved}
-                      value={current()}
-                      onChange={(e) => setStageBackend(f.key, e.currentTarget.value)}
-                    >
-                      <option value="">（跟随任务主配置）</option>
-                      <Show when={current() && !backendProfileNames().includes(current())}>
-                        <option value={current()}>{current()}</option>
-                      </Show>
-                      <For each={backendProfileNames()}>
-                        {(name) => <option value={name}>{name}</option>}
-                      </For>
-                    </select>
-                  </div>
-                </div>
-              );
-            }}
-          </For>
         </div>
       );
     }

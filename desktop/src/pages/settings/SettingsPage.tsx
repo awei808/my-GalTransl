@@ -1,4 +1,4 @@
-import { createSignal, createEffect, onMount, Show } from "solid-js";
+import { createSignal, createEffect, onMount, onCleanup, For, Show } from "solid-js";
 import { appState, setAppState, navigateTo, getActiveConfigFileName } from "../../stores/appStore";
 import {
   getThemeModePreference,
@@ -28,11 +28,21 @@ import {
   CACHE_BROWSER_FONT_SIZE_MAX,
   CACHE_PAGE_SIZE_MIN,
   CACHE_PAGE_SIZE_MAX,
+  fetchBackendProfiles,
+  BACKEND_PROFILES_CHANGE_EVENT,
 } from "../../lib/api/preferences";
-import { fetchVersion, fetchVersionCheck, fetchAppSettings, updateAppSettings } from "../../lib/api/general";
+import {
+  fetchVersion,
+  fetchVersionCheck,
+  fetchAppSettings,
+  updateAppSettings,
+  fetchPipelineStages,
+  checkStageModelsAvailability,
+} from "../../lib/api/general";
 import { APP_SETTINGS_TAXONOMY } from "../../lib/settings-taxonomy";
+import { buildStageBackendFields } from "../../lib/stageBackendFields";
 import { fetchProjectConfig, updateProjectConfig } from "../../lib/api/project";
-import type { ThemeMode } from "../../lib/api/types";
+import type { ModelCheckStageResult, PipelineStageInfo, ThemeMode } from "../../lib/api/types";
 import { applyThemePreference } from "../../lib/theme";
 import { compressImageToDataUrl } from "./imageCompress";
 import { getErrorMessage } from "../../lib/errors";
@@ -82,6 +92,29 @@ export function SettingsPage() {
   const [apiLogSaving, setApiLogSaving] = createSignal(false);
   const [apiLogError, setApiLogError] = createSignal("");
 
+  // ── 大阶段独立 API 接入（common.stageBackends，随当前项目 config 保存） ──
+  // 阶段清单（/api/pipeline-stages 派生卡片字段；后端不可达时退回旧 4 键，界面仍可用）
+  const [pipelineStages, setPipelineStages] = createSignal<PipelineStageInfo[]>([]);
+  const stageFields = () => buildStageBackendFields(pipelineStages());
+  // 各阶段引用的全局 API 配置名（空串 = 跟随任务主配置）
+  const [stageValues, setStageValues] = createSignal<Record<string, string>>({});
+  const [stageLoading, setStageLoading] = createSignal(false);
+  const [stageSaving, setStageSaving] = createSignal(false);
+  const [stageSaveError, setStageSaveError] = createSignal("");
+  // 全局 API 配置名下拉选项（「API 配置」页增删改名后经事件刷新）
+  const [stageProfileNames, setStageProfileNames] = createSignal<string[]>([]);
+  // 可用性检测结果（键 = 阶段槽位 key）
+  const [stageChecking, setStageChecking] = createSignal(false);
+  const [stageResults, setStageResults] = createSignal<Record<string, ModelCheckStageResult>>({});
+  const [stageCheckMessage, setStageCheckMessage] = createSignal("");
+  const [stageCheckOk, setStageCheckOk] = createSignal(true);
+  // 保存串行链：下拉快速连续变更时按序「读最新配置 → 合并 → 写回」，避免并发 PUT 乱序覆盖
+  let stageSaveChain: Promise<void> = Promise.resolve();
+  // 读取序号：快速切换项目时丢弃旧项目的迟到响应，防止旧值覆盖新项目状态/写回串台
+  let stageLoadToken = 0;
+  // 检测序号：切项目/重新载入会使在途检测作废，迟到的检测响应不得回填
+  let stageCheckToken = 0;
+
   onMount(() => {
     fetchVersion()
       .then((v) => {
@@ -105,7 +138,161 @@ export function SettingsPage() {
       .then((s) => setWriteApiCallLog(s.writeApiCallLog ?? false))
       .catch(() => {})
       .finally(() => setApiLogLoading(false));
+
+    // 大阶段独立 API：全局 API 配置名下拉选项 + 阶段清单（失败静默回退兜底清单）
+    void loadStageProfileNames();
+    fetchPipelineStages()
+      .then((data) => setPipelineStages(data.stages ?? []))
+      .catch(() => setPipelineStages([]));
   });
+
+  // ── 大阶段独立 API：处理函数 ──
+
+  async function loadStageProfileNames() {
+    try {
+      const data = await fetchBackendProfiles();
+      setStageProfileNames(Object.keys(data.profiles || {}).sort());
+    } catch {
+      setStageProfileNames([]);
+    }
+  }
+
+  // 「API 配置」页增删改名后刷新本卡片下拉选项（与配置编辑互不影响）
+  createEffect(() => {
+    const handler = () => void loadStageProfileNames();
+    window.addEventListener(BACKEND_PROFILES_CHANGE_EVENT, handler);
+    onCleanup(() => window.removeEventListener(BACKEND_PROFILES_CHANGE_EVENT, handler));
+  });
+
+  /** 读取项目配置中的 common.stageBackends 原始 map（写回合并基底，保留手写的非字符串值） */
+  function readStageBackendsRaw(raw: unknown): Record<string, unknown> {
+    const config = (raw ?? {}) as Record<string, unknown>;
+    const common = (config["common"] as Record<string, unknown> | undefined) ?? {};
+    const map = common["stageBackends"];
+    if (map && typeof map === "object" && !Array.isArray(map)) {
+      return { ...(map as Record<string, unknown>) };
+    }
+    return {};
+  }
+
+  /** 读取各阶段引用的字符串值（供下拉回显；缺省/类型异常时按空对象处理） */
+  function readStageBackends(raw: unknown): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(readStageBackendsRaw(raw))) {
+      if (typeof v === "string") out[k] = v;
+    }
+    return out;
+  }
+
+  // 切换当前项目/配置名后重新读取各阶段引用（与 GalTransl.log 开关同款触发口径）
+  createEffect(() => {
+    const pid = appState.activeProjectId;
+    if (!pid || appState.configNameDetecting) return;
+    void loadStageBackends(pid, getActiveConfigFileName());
+  });
+
+  async function loadStageBackends(projectId: string, configFileName: string) {
+    const token = ++stageLoadToken;
+    // 任何（重）载入都使在途检测作废：清空结果后旧检测响应不得回填
+    stageCheckToken += 1;
+    setStageLoading(true);
+    setStageSaveError("");
+    try {
+      const res = await fetchProjectConfig(projectId, configFileName);
+      // 项目快速切换时丢弃旧项目的迟到响应，避免旧值回显/串台
+      if (token !== stageLoadToken) return;
+      setStageValues(readStageBackends(res.config));
+      // 切项目/配置后清空上一份检测结果，避免张冠李戴
+      setStageResults({});
+      setStageCheckMessage("");
+      setStageCheckOk(true);
+    } catch (e) {
+      if (token === stageLoadToken) {
+        // 读取失败同样清残留：不得显示/编辑/检测上一项目遗留的引用值
+        setStageValues({});
+        setStageResults({});
+        setStageCheckMessage("");
+        setStageCheckOk(true);
+        setStageSaveError(`读取大阶段独立 API 失败：${getErrorMessage(e)}`);
+      }
+    } finally {
+      if (token === stageLoadToken) setStageLoading(false);
+    }
+  }
+
+  /** 写入单个阶段的 API 配置名（空串 = 跟随任务主配置）；乐观更新本地后串行落盘 */
+  function setStageBackend(stage: string, name: string) {
+    setStageValues((prev) => ({ ...prev, [stage]: name }));
+    const pid = appState.activeProjectId;
+    if (!pid) return;
+    // 入链即快照值与配置名：链路实际执行时项目可能已切换，
+    // 不能读执行时的全局状态（否则会把新项目的值/配置名写进旧项目）
+    const snapshot = { values: { ...stageValues() }, configFileName: getActiveConfigFileName() };
+    stageSaveChain = stageSaveChain.then(() => persistStageBackends(pid, snapshot));
+  }
+
+  async function persistStageBackends(
+    projectId: string,
+    snapshot: { values: Record<string, string>; configFileName: string }
+  ) {
+    setStageSaving(true);
+    setStageSaveError("");
+    try {
+      // 读最新配置再合并，避免覆盖其他字段；卡外未知键与手写非字符串值原样保留
+      const res = await fetchProjectConfig(projectId, snapshot.configFileName);
+      const config = { ...(res.config ?? {}) } as Record<string, unknown>;
+      const common = { ...((config["common"] as Record<string, unknown> | undefined) ?? {}) };
+      common["stageBackends"] = { ...readStageBackendsRaw(res.config), ...snapshot.values };
+      config["common"] = common;
+      await updateProjectConfig(projectId, { config, config_file_name: snapshot.configFileName });
+    } catch (e) {
+      setStageSaveError(`保存大阶段独立 API 失败：${getErrorMessage(e)}`);
+    } finally {
+      setStageSaving(false);
+    }
+  }
+
+  /** 检测全部阶段引用的 API 配置（复用 /check-stage-models，同一 profile 只探活一次） */
+  async function runStageCheck() {
+    const pid = appState.activeProjectId;
+    if (!pid || stageChecking()) return;
+    const token = ++stageCheckToken;
+    setStageChecking(true);
+    setStageCheckMessage("");
+    setStageResults({});
+    try {
+      // 先等挂起的保存落盘，保证后端读到的是用户刚选的引用
+      await stageSaveChain;
+      // 等待/检测期间切了项目（载入会推进序号）则本次检测作废
+      if (token !== stageCheckToken || appState.activeProjectId !== pid) return;
+      const res = await checkStageModelsAvailability({
+        projectId: pid,
+        configFileName: getActiveConfigFileName(),
+      });
+      if (token !== stageCheckToken) return;
+      const map: Record<string, ModelCheckStageResult> = {};
+      for (const s of res.stages ?? []) map[s.stage] = s;
+      setStageResults(map);
+      // 阶段行已就地展示逐项结果；仅整体消息（未配置提示/请求级失败）进横幅
+      setStageCheckOk(res.ok);
+      setStageCheckMessage((res.stages ?? []).length === 0 ? (res.message ?? "") : "");
+    } catch (e) {
+      if (token !== stageCheckToken) return;
+      setStageCheckOk(false);
+      setStageCheckMessage(getErrorMessage(e) || "检测请求失败");
+    } finally {
+      if (token === stageCheckToken) setStageChecking(false);
+    }
+  }
+
+  /** 单阶段检测结果样式：跳过重复检测 → 灰、可用 → 绿、失败 → 红 */
+  function stageResultClass(r: ModelCheckStageResult): string {
+    if (r.available < 0) return "settings-hint";
+    return r.ok ? "settings-check-ok" : "settings-error";
+  }
+
+  const hasConfiguredStage = () =>
+    Object.values(stageValues()).some((v) => v.trim() !== "");
 
   // ── 处理函数 ──
 
@@ -331,6 +518,87 @@ export function SettingsPage() {
             <span class="settings-label">API 配置</span>
             <span class="settings-about-value settings-about-link">管理 API 地址与模型 →</span>
           </div>
+
+          {/* ── 大阶段独立 API 接入（common.stageBackends，随当前项目 config 保存） ── */}
+          <div class="settings-subheader" id="settings-stage-backends">
+            <h4>大阶段独立 API 接入</h4>
+            <p>
+              各阶段可各自使用不同的全局 API 配置（「API 配置」页创建）；写入当前项目
+              config.common.stageBackends，变更即保存。默认跟随任务主配置（翻译控制台所选）；
+              元数据类子阶段（全局分析/术语表/文件级元数据/剧情路线图/批次划分）未单独指定时
+              回退到「元数据阶段（旧键）」，旧键也为空则跟随任务主配置。阶段配置里的 proxy
+              不生效，统一使用任务级代理。引用的配置被删除后任务将启动失败，请同步更新此处。
+            </p>
+          </div>
+          <Show when={!appState.activeProjectId}>
+            <div class="settings-hint">请先打开一个项目，才能配置与检测大阶段独立 API。</div>
+          </Show>
+          <For each={stageFields()}>
+            {(f) => {
+              const current = () => stageValues()[f.key] ?? "";
+              const result = () => stageResults()[f.key];
+              return (
+                <div class="settings-field settings-field--column">
+                  <span class="settings-label">
+                    {f.label}
+                    <span class="settings-hint-inline">（{f.key}）</span>
+                  </span>
+                  <select
+                    class="settings-select"
+                    data-stage-key={f.key}
+                    disabled={f.reserved || !appState.activeProjectId || stageLoading()}
+                    value={current()}
+                    onChange={(e) => setStageBackend(f.key, e.currentTarget.value)}
+                  >
+                    <option value="">（跟随任务主配置）</option>
+                    <Show when={current() && !stageProfileNames().includes(current())}>
+                      <option value={current()}>{current()}</option>
+                    </Show>
+                    <For each={stageProfileNames()}>
+                      {(name) => <option value={name}>{name}</option>}
+                    </For>
+                  </select>
+                  <Show when={f.desc}>
+                    <p class="settings-hint">{f.desc}</p>
+                  </Show>
+                  <Show when={result()}>
+                    <p class={stageResultClass(result()!)} data-stage-result={f.key}>
+                      {result()!.message}
+                    </p>
+                  </Show>
+                </div>
+              );
+            }}
+          </For>
+          <div class="settings-field settings-field--column">
+            <span class="settings-label">
+              可用性检测
+              <span class="settings-hint-inline">
+                （逐个真实请求各阶段引用的 API 配置；同一配置只探测一次）
+              </span>
+            </span>
+            <div class="settings-bg-row">
+              <button
+                class="btn btn--sm"
+                disabled={!appState.activeProjectId || stageChecking() || !hasConfiguredStage()}
+                onClick={() => void runStageCheck()}
+              >
+                {stageChecking() ? "检测中…" : "检测全部阶段"}
+              </button>
+              <Show when={stageSaving()}>
+                <span class="settings-hint-inline">保存中…</span>
+              </Show>
+            </div>
+            <Show when={stageSaveError()}>
+              <div class="settings-error">{stageSaveError()}</div>
+            </Show>
+            <Show when={stageCheckMessage()}>
+              <div class={stageCheckOk() ? "settings-hint" : "settings-error"}>
+                {stageCheckMessage()}
+              </div>
+            </Show>
+          </div>
+
           <div class="settings-field" style="cursor:pointer" onClick={() => navigateTo("plugins")}>
             <span class="settings-label">插件管理</span>
             <span class="settings-about-value settings-about-link">查看已安装插件 →</span>

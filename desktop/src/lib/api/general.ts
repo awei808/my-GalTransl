@@ -13,6 +13,7 @@ import type {
   JobsResponse,
   McpToolInfo,
   ModelCheckResult,
+  StageModelsCheckResult,
   PluginInfo,
   PluginsResponse,
   PipelineStagesResponse,
@@ -182,6 +183,26 @@ export async function checkModelAvailability(payload: {
   });
 }
 
+// ---- Stage backends availability check（大阶段独立 API 独立检测，设置页入口） ----
+
+export async function checkStageModelsAvailability(payload: {
+  projectId: string;
+  configFileName?: string;
+}): Promise<StageModelsCheckResult> {
+  return apiRequest<StageModelsCheckResult>(
+    `/api/projects/${payload.projectId}/check-stage-models`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      // 与 check-model 同口径：探活逐 token 真实请求模型，前端留足余量避免假超时
+      timeoutMs: 90000,
+      body: JSON.stringify({
+        config_file_name: payload.configFileName ?? "config.yaml",
+      }),
+    },
+  );
+}
+
 // ---- Batch-size precheck (批次划分预检) ----
 
 export async function checkBatchSize(payload: {
@@ -217,6 +238,7 @@ export type {
   InputStatsResult,
   Job,
   ModelCheckResult,
+  StageModelsCheckResult,
   PluginInfo,
   ProblemTypeInfo,
   PromptTemplateInfo,

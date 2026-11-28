@@ -46,6 +46,7 @@ from GalTransl.server_backend import (
     _REVIEW_SUGGEST_LOCK,
     _SuggestConfigError,
     _check_model_availability,
+    _check_stage_backends_standalone,
     _resolve_suggest_backend,
 )
 from GalTransl.server_dict import _is_safe_dict_filename
@@ -169,6 +170,34 @@ def route_project_api(handler: Any, registry: JobRegistry, project_id: str, sub_
         except Exception as exc:
             handler._send_json(
                 {"error": f"模型可用性检测失败: {exc}"},
+                status=HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+        return
+
+    # POST /api/projects/:id/check-stage-models
+    # 独立检测 common.stageBackends 各阶段引用的 API 配置可用性（设置页入口，
+    # 无需选择翻译引擎；复用 check-model 的逐阶段探活与错误口径）。
+    # 请求体: {"config_file_name": "config.yaml"}
+    if sub_path == "/check-stage-models":
+        if handler.command != "POST":
+            handler._send_json(
+                {"error": "method not allowed"},
+                status=HTTPStatus.METHOD_NOT_ALLOWED,
+            )
+            return
+        payload = handler._read_json_body()
+        config_file_name = (
+            str(payload.get("config_file_name", "config.yaml")).strip()
+            or "config.yaml"
+        )
+        try:
+            result = run(
+                _check_stage_backends_standalone(project_dir, config_file_name)
+            )
+            handler._send_json(result)
+        except Exception as exc:
+            handler._send_json(
+                {"error": f"阶段独立 API 可用性检测失败: {exc}"},
                 status=HTTPStatus.INTERNAL_SERVER_ERROR,
             )
         return
