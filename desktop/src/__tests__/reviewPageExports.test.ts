@@ -15,6 +15,7 @@ const RUNTIME_EXPORTS = [
   "ReviewPage",
   "EntryCard",
   "applyProblemTypeFilter",
+  "modeInfoOf",
   "isMetaKvEditorElement",
   "shouldYieldToNative",
   "shouldBlurBeforeUndo",
@@ -26,6 +27,7 @@ const RUNTIME_EXPORTS = [
 
 /** 类型导出（编译期存在，运行时不可枚举，用 tsc 校验；此处仅记录清单）。 */
 const TYPE_EXPORTS = [
+  "ReviewMode",
   "PendingRestore",
   "CrossFileDecision",
   "KeyAction",

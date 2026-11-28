@@ -2,7 +2,7 @@
  * 校对页程序产物文件拦截验证
  *
  * 背景：后端 /files 文件树会把 gendic_cache/（GenDic 断点分片）、aftertrans_cache/
- * （阶段 8 断点标记）标记为 is_metadata 展示（fix_report/ 未标记但也出现在树中），
+ * （阶段 8 断点标记）、fix_report/（修复报告）标记为 is_metadata 展示，
  * 三者均为 dict 形状单对象 JSON——modeInfoOf 若按默认 translate 处理，点击会误入
  * loadFile，以字典形状 entries 走 snapshotKey 的 list.map 抛 TypeError（被吞成
  * 「静默打开成空文件」）。本测试锁定：

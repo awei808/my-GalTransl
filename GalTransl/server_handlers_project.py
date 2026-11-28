@@ -315,13 +315,18 @@ def route_project_api(handler: Any, registry: JobRegistry, project_id: str, sub_
                 return
             cache_dir = os.path.join(project_dir, CACHE_FOLDERNAME)
             if is_metadata:
-                # 元数据文件位于 gt_input，而非 cache_dir（与 GET /files 的兼容追加一致）
+                # 兼容追加的裸名元数据文件位于 gt_input；缓存树内嵌套元数据节点
+                # （pass1_cache / gendic_cache / fix_report 等，含路径分隔符）实际位于 cache_dir
                 norm = os.path.normpath(rel.replace("\\", "/"))
-                if norm == ".." or norm.startswith(".." + os.sep) or os.path.isabs(norm) or "/" in norm or os.sep in norm:
+                if norm == ".." or norm.startswith(".." + os.sep) or os.path.isabs(norm):
                     handler._send_json({"error": "invalid path"}, status=HTTPStatus.BAD_REQUEST)
                     return
-                target = os.path.join(project_dir, INPUT_FOLDERNAME, norm)
-                allowed_root = os.path.abspath(os.path.join(project_dir, INPUT_FOLDERNAME))
+                if "/" in norm or os.sep in norm:
+                    target = os.path.join(cache_dir, norm)
+                    allowed_root = os.path.abspath(cache_dir)
+                else:
+                    target = os.path.join(project_dir, INPUT_FOLDERNAME, norm)
+                    allowed_root = os.path.abspath(os.path.join(project_dir, INPUT_FOLDERNAME))
             else:
                 norm = os.path.normpath(rel.replace("\\", "/"))
                 if norm == ".." or norm.startswith(".." + os.sep) or os.path.isabs(norm):

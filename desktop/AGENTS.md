@@ -6,18 +6,19 @@
 
 | 目录 | 职责 |
 |---|---|
-| `src/pages/` | 页面视图：home（首页）、translate（翻译控制台）、review（校对审核）、settings（设置）、project-config（项目配置）、wizard（新建项目向导 5 步）、dictionary（字典）、logs（日志）、backends（API 配置）、plugins（插件）、prompts（提示词模板）、mcp（MCP 服务与门禁：H 门禁开关 + 工具逐个开关，主设置页仅留入口）、routeAgent（路线图工作台：RouteMapViewer/RunPanel） |
+| `src/pages/` | 页面视图：home（首页）、translate（翻译控制台）、review（校对审核）、settings（设置）、project-config（项目配置）、wizard（新建项目向导 5 步）、dictionary（字典）、logs（日志）、backends（API 配置）、plugins（插件）、prompts（提示词模板）、mcp（MCP 服务与门禁：H 门禁开关 + 工具逐个开关，主设置页仅留入口）、routeAgent（路线图工作台：RouteMapViewer/RunPanel，指令展示名经 plan.ts `instructionLabel` 引用 `/api/translators` 的 label，清单缺失回退引擎名） |
 | `src/components/` | 布局组件：TitleBar/ActivityBar/SidebarPanel/MainArea/StatusBar，及 toast/confirm 弹窗宿主、icons |
 | `src/lib/api/` | HTTP API 层：`client.ts`（请求封装/后端 URL/token/项目 ID 编解码）、`project.ts`/`general.ts`（各 API 函数）、`types.ts`（TS 类型）、`preferences.ts`（localStorage 偏好） |
 | `src/stores/` | SolidJS store 状态管理：`appStore`（全局状态+导航）、`undoStore`（校对撤销/重做）、`confirmStore`/`toastStore`/`logStore` |
 | `src/lib/cacheWatcher.ts` | 缓存文件夹轮询监控（3s），驱动文件树/问题侧栏刷新 |
 | `src/lib/replaceEntries.ts` | 缓存查找替换的前端字段口径（`dst`/`all`）与替换逻辑 |
+| `src/lib/reviewModes.ts` | 校对页「打开文件 → 模式分类」纯函数（`ReviewMode`/`modeInfoOf`）：translate/metadata/blocked 三类，按路径判定；ReviewPage re-export 维持既有引用面，SidebarPanel 文件树 tooltip 与其同口径（is_metadata 徽标仍由后端树标记驱动） |
 | `src/lib/settings-taxonomy.ts` | 设置页统一分类表：项目设置（`PROJECT_SETTINGS_TAXONOMY`）与程序设置（`APP_SETTINGS_TAXONOMY`）的一二级分组真源，声明顺序即渲染顺序，漏归键落「未归类设置」兜底组并 console.warn；归组正确性由 `__tests__/settingsTaxonomy.test.ts` 锁定 |
 | `src/lib/afterTranslation.ts` + `src/components/AfterTranslationOrderEditor.tsx` | 阶段 8 后处理有序数组的类型/编辑逻辑与项目配置页顺序编辑器；同一后端允许多次出现（多个 fix 实例各有独立问题类型组合，「＋ 再添加」追加）；可选质检组含 fluency（AI 通顺检测）等（本地 N-gram 语域检测已于 0.7.0 下线，选项与问题类型一并移除），问题列表展示经 `problems.ts` 动态解析自动兼容新类型名 |
 | `src/lib/pipelineSteps.ts` + `src/lib/orderedEntryList.ts` + `src/components/PipelineStepsEditor.tsx` | 完整流水线自定义步骤（`internals.pipeline.steps` 有序列表）的解析/校验/开关键同步、数字框交互公共实现（两编辑器共用）与阶段顺序编辑器（项目设置页固定卡片 + 新建向导；手写译后步骤只展示可排序/移除） |
-| `src/lib/engineDisplay.ts` + `src/components/BackendPicker.tsx` | 翻译后端下拉的展示元数据（中文短名/短说明/分组/组内顺序）与过滤、分组纯函数；`BackendPicker` 是控制台后端选择器的交互封装（搜索 + 分组 + 键盘）。选项值始终是引擎名，不改变提交任务与模型检测的口径。后端清单覆盖度由 `__tests__/engineDisplay.test.ts` 与根目录 `tests/test_engine_display_consistency.py` 双向锁定 |
+| `src/lib/engineDisplay.ts` + `src/components/BackendPicker.tsx` | 翻译后端下拉的展示派生逻辑与交互封装（搜索 + 分组 + 键盘）。中文短名/分组/组内顺序唯一真源在后端（`/api/translators` 下发 `label`/`group`/`order`，端点定义见 GalTransl/AGENTS.md），本文件只做派生与回退（短名回退引擎名、说明回退长描述、分组归「其它」，旧后端缺字段不崩），本地仅保留 ENGINE_HINTS 单行短说明表与分组显示名；选项值始终是引擎名，不改变提交任务与模型检测的口径。载荷覆盖度由根目录 `tests/test_engine_display_consistency.py` 锁定，派生行为由 `__tests__/engineDisplay.test.ts` 锁定 |
 | `src/lib/previewSelection.ts` | 翻译控制台「结果预览」的选取口径（纯函数）：选中 worker 板块优先 → 公共 key "-1"（非 worker 上下文后端）→ 首条可用预览 |
-| `src/components/FixReportPanel.tsx` | 翻译控制台「修复报告」标签页：按文件分组折叠展示本次任务修复/改进明细（每条含旧译文→新译文、问题类型、写入位置徽标），数据来自 `project.ts` 的 `fetchProjectFixReport`（端点定义见 GalTransl/AGENTS.md `/fix-report`）；任务完成转换时拉取并 toast 摘要，条目点击跳校对页（`entry.cache_path || filename` 作为 activeFilePath，并显式置 `sidebarOpen/sidebarTab:"explorer"` 展开文件侧栏 + `reviewJumpToIndex` 定位该句），样式复用 `part01.css` 的 `problem-*` 分组类 + `fix-report-*` 条目类 |
+| `src/components/FixReportPanel.tsx` | 翻译控制台「修复报告」标签页：按文件分组折叠展示本次任务修复/改进明细（每条含旧译文→新译文、问题类型、写入位置徽标），数据来自 `project.ts` 的 `fetchProjectFixReport`（端点定义见 GalTransl/AGENTS.md `/fix-report`）；任务完成转换时拉取并 toast 摘要，条目点击跳校对页（`entry.cache_path || filename` 作为 activeFilePath，并显式置 `sidebarOpen/sidebarTab:"explorer"` 展开文件侧栏 + `reviewJumpToIndex` 定位该句），样式复用 `part01.css` 的 `problem-*` 分组类 + `fix-report-*` 条目类；后端 chip 短名经传入的 `translators`（`/api/translators` 的 label）解析，清单未载回退引擎名 |
 | `src/lib/usePageAutosave.ts` | 页面卸载自动保存统一骨架 |
 | `src/lib/globalSave.ts` | 全局保存注册表：Ctrl+S / 菜单「保存」统一入口（页面注册 `save` 函数，未注册视图提示无可保存内容） |
 | `src/lib/customBackground.ts` + `src/styles/custom-background.css` | 自定义背景图设置与样式 |

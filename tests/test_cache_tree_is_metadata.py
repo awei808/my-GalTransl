@@ -88,6 +88,22 @@ class CacheTreeIsMetadataTests(unittest.TestCase):
         self.assertIsNotNone(n)
         self.assertTrue(n["is_metadata"])
 
+    def test_fix_report_file_is_metadata(self) -> None:
+        """fix_report 修复报告是程序产物（元数据口径），不作为翻译缓存呈现"""
+        self._write("fix_report/latest.json")
+        nodes = _build_cache_tree(self.root)
+        n = self._find_file(nodes, "fix_report/latest.json")
+        self.assertIsNotNone(n)
+        self.assertTrue(n["is_metadata"])
+
+    def test_fix_report_subdir_file_is_metadata(self) -> None:
+        """fix_report 子目录内文件同样按目录前缀标记（口径与 gendic_cache 一致）"""
+        self._write("fix_report/sub/latest.json")
+        nodes = _build_cache_tree(self.root)
+        n = self._find_file(nodes, "fix_report/sub/latest.json")
+        self.assertIsNotNone(n)
+        self.assertTrue(n["is_metadata"])
+
 
 class CollectCacheFilesMetadataExclusionTests(unittest.TestCase):
     """回归：_collect_cache_files 跳过元数据（含 route_analysis 路线分析分片）"""

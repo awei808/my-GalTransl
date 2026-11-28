@@ -12,6 +12,7 @@ import { confirm } from "../stores/confirmStore";
 import { startCacheWatcher, stopCacheWatcher } from "../lib/cacheWatcher";
 import { getErrorMessage } from "../lib/errors";
 import { countProblemTypes, problemTypesOf } from "../lib/problems";
+import { modeInfoOf } from "../lib/reviewModes";
 import { fetchProblemTypes } from "../lib/api/general";
 import { ProblemTypeFilterDropdown } from "./ProblemTypeFilterDropdown";
 import type {
@@ -71,6 +72,16 @@ function TreeNode(props: {
   const n = () => props.node;
   const isOpen = () => props.expanded.has(n().path);
   const isSel = () => props.selected === n().path;
+  // tooltip 以 modeInfoOf（path 判定，与校对页实际打开行为同口径）为准：
+  // blocked 程序产物点击后会被校对页拦截，不能承诺「以元数据模式打开」。
+  // is_metadata（后端树标记）继续驱动徽标/图标；目录节点恒显示相对路径。
+  const nodeTitle = () => {
+    if (!n().is_file) return n().path;
+    const mode = modeInfoOf(n().path).mode;
+    if (mode === "blocked") return "程序产物，不支持在校对页打开";
+    if (mode === "metadata") return "元数据文件（校对审核将以元数据模式打开）";
+    return n().path;
+  };
 
   return (
     <div class="tree-node">
@@ -91,7 +102,7 @@ function TreeNode(props: {
             !!n().is_metadata,
           );
         }}
-        title={n().is_metadata ? "元数据文件（校对审核将以元数据模式打开）" : n().path}
+        title={nodeTitle()}
       >
         <span class="tree-twisty">{!n().is_file ? (isOpen() ? "▾" : "▸") : ""}</span>
         <span class="tree-icon">

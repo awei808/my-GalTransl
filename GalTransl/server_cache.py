@@ -1347,9 +1347,11 @@ def _build_cache_tree(dir_path: str, prefix: str = "", count_entries: bool = Tru
                 "is_file": True,
                 "size": st.st_size,
                 "modified": datetime.fromtimestamp(st.st_mtime).isoformat(),
+                # 与 _METADATA_REL_PREFIXES / _is_translation_cache_rel 的「非译文缓存」口径对齐：
+                # fix_report 修复报告同为 dict 形状程序产物，不作为翻译缓存呈现
                 "is_metadata": any(
                     rel == d or rel.startswith(d + "/")
-                    for d in ("pass0_cache", "pass1_cache", "pass2_cache", "gendic_cache", "aftertrans_cache")
+                    for d in ("pass0_cache", "pass1_cache", "pass2_cache", "gendic_cache", "aftertrans_cache", "fix_report")
                 ),
             }
             if count_entries and name.endswith(".json"):
