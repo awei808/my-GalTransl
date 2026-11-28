@@ -1,18 +1,16 @@
 /**
- * engineDisplay 单测：展示元数据的回退口径、搜索过滤、分组排序。
+ * engineDisplay 单测：展示元数据的派生与回退口径（后端 label/group/order 单源）、搜索过滤、分组排序。
  *
- * 覆盖范围与后端清单的漂移由两份测试共同锁定：
- * 本文件用 /api/translators 实测返回的引擎名做全量覆盖断言，
- * tests/test_engine_display_consistency.py 从后端 TRANSLATOR_SUPPORTED 反向核对。
+ * 与后端真实清单的覆盖度由根目录 tests/test_engine_display_consistency.py 直接校验
+ * /api/translators 载荷（label/group/order/hidden）锁定；本文件用镜像载荷的 fixture
+ * 验证派生行为：字段缺失/非法时的回退、过滤、组内按 order 排序。
  */
 import { describe, expect, it } from "vitest";
 import type { TranslatorOption } from "../lib/api/types";
 import {
   ENGINE_HINTS,
-  ENGINE_LABELS,
   engineGroup,
   engineHint,
-  engineLabel,
   engineShortName,
   engineTitle,
   filterEngines,
@@ -20,50 +18,66 @@ import {
   groupEngines,
 } from "../lib/engineDisplay";
 
-const opt = (name: string, description = ""): TranslatorOption => ({ name, description });
-
-/** /api/translators 实测返回（20 项，已排除 rebuildr/rebuilda/dump-name/show-plugs 与 3 个工具引擎） */
-const API_NAMES = [
-  "ForGal-full-pipeline",
-  "ForGlobalPrompt",
-  "ForRouteAnalysis",
-  "ForGlobalAnalysis",
-  "ForGal-json-translate",
-  "ForImproveTranslation",
-  "ForBRStation",
-  "ForJPResidue",
-  "ForBanWordFix",
-  "ForSemCheck",
-  "ForSemCheckAgain",
-  "ForToneCheck",
-  "ForToneCheckAgain",
-  "ForVerboseCheck",
-  "ForVerboseCheckAgain",
-  "ForFixRound",
-  "ForFileMetaData",
-  "ForBatchMetaData",
-  "ForPlotRouteMap",
-  "GenDic",
+/** /api/translators 载荷的镜像 fixture（与后端目录同序）：[name, label, group, order] */
+const API_ROWS: Array<[string, string, string, number]> = [
+  ["ForGal-full-pipeline", "完整流水线", "translate", 0],
+  ["ForGlobalPrompt", "全局分析", "analysis", 0],
+  ["ForRouteAnalysis", "路线分析", "analysis", 1],
+  ["ForGlobalAnalysis", "全局分析汇总", "analysis", 2],
+  ["ForGal-json-translate", "翻译执行", "translate", 1],
+  ["ForImproveTranslation", "译文改进", "postprocess", 0],
+  ["ForBRStation", "换行修复", "postprocess", 2],
+  ["ForJPResidue", "残留日文修复", "postprocess", 3],
+  ["ForBanWordFix", "禁用词修复", "postprocess", 4],
+  ["ForSemCheck", "语义检测", "postprocess", 5],
+  ["ForSemCheckAgain", "语义复核", "postprocess", 6],
+  ["ForToneCheck", "色彩检测", "postprocess", 7],
+  ["ForToneCheckAgain", "色彩复核", "postprocess", 8],
+  ["ForVerboseCheck", "冗长检测", "postprocess", 9],
+  ["ForVerboseCheckAgain", "冗长复核", "postprocess", 10],
+  ["ForFluencyCheck", "通顺检测", "postprocess", 11],
+  ["ForFluencyCheckAgain", "通顺复核", "postprocess", 12],
+  ["ForFixRound", "统一修复", "postprocess", 1],
+  ["ForFileMetaData", "文件元数据", "analysis", 4],
+  ["ForBatchMetaData", "批次划分", "analysis", 6],
+  ["ForPlotRouteMap", "剧情路线图", "analysis", 5],
+  ["GenDic", "术语表生成", "analysis", 3],
 ];
-const API_LIST = API_NAMES.map((n) => opt(n, `${n} 的后端描述`));
 
-describe("engineLabel / engineShortName / engineGroup", () => {
-  it("已登记引擎返回中文短名与分组", () => {
-    expect(engineShortName("ForToneCheck")).toBe("色彩检测");
-    expect(engineShortName("ForGal-full-pipeline")).toBe("完整流水线");
-    expect(engineGroup("ForSemCheckAgain")).toBe("postprocess");
-    expect(engineGroup("ForFileMetaData")).toBe("analysis");
-    expect(engineGroup("ForGal-json-translate")).toBe("translate");
+const opt = (name: string, description = "", extra: Partial<TranslatorOption> = {}): TranslatorOption => ({
+  name,
+  description,
+  ...extra,
+});
+
+const API_LIST: TranslatorOption[] = API_ROWS.map(([name, label, group, order]) =>
+  opt(name, `${name} 的后端描述`, { label, group, order })
+);
+
+const API_NAMES = API_LIST.map((t) => t.name);
+
+describe("engineShortName / engineGroup（payload 派生 + 回退）", () => {
+  it("有 label 时用后端短名与分组", () => {
+    expect(engineShortName(API_LIST[0])).toBe("完整流水线");
+    expect(engineShortName({ name: "ForToneCheck", label: "色彩检测" })).toBe("色彩检测");
+    expect(engineGroup(API_LIST.find((t) => t.name === "ForFileMetaData")!)).toBe("analysis");
+    expect(engineGroup({ group: "translate" })).toBe("translate");
   });
 
-  it("未登记引擎回退为引擎名 + other 组，不抛错", () => {
-    expect(engineLabel("ForFutureEngine")).toBe("");
-    expect(engineShortName("ForFutureEngine")).toBe("ForFutureEngine");
-    expect(engineGroup("ForFutureEngine")).toBe("other");
+  it("label 缺失/空白回退引擎名，不抛错", () => {
+    expect(engineShortName({ name: "ForFutureEngine" })).toBe("ForFutureEngine");
+    expect(engineShortName({ name: "ForFutureEngine", label: "" })).toBe("ForFutureEngine");
+    expect(engineShortName({ name: "ForFutureEngine", label: "   " })).toBe("ForFutureEngine");
+  });
+
+  it("group 缺失/未知归 other（旧后端载荷回退口径）", () => {
+    expect(engineGroup({})).toBe("other");
+    expect(engineGroup({ group: undefined })).toBe("other");
+    expect(engineGroup({ group: "unknown-group" })).toBe("other");
   });
 });
 
-describe("engineHint / engineTitle", () => {
+describe("engineHint / engineTitle（ENGINE_HINTS 为前端仅存本地表）", () => {
   it("已登记引擎用短说明，未登记回退后端描述", () => {
     expect(engineHint("ForToneCheck", "后端长描述")).toBe("标记用词色彩偏离基准的句子");
     expect(engineHint("ForFutureEngine", "后端长描述")).toBe("后端长描述");
@@ -94,7 +108,7 @@ describe("filterEngines", () => {
     expect(got.map((t) => t.name)).toEqual(["ForGal-json-translate"]);
   });
 
-  it("按中文短名匹配", () => {
+  it("按后端下发的中文短名匹配", () => {
     const got = filterEngines(API_LIST, "残留");
     expect(got.map((t) => t.name)).toEqual(["ForJPResidue"]);
   });
@@ -109,7 +123,7 @@ describe("filterEngines", () => {
     expect(filterEngines(API_LIST, "语义 不存在的词")).toEqual([]);
   });
 
-  it("未登记引擎按后端描述匹配", () => {
+  it("未登记引擎（无 label）按后端描述匹配", () => {
     const list = [opt("ForFutureEngine", "未来某条路线分析用后端")];
     expect(filterEngines(list, "路线").map((t) => t.name)).toEqual(["ForFutureEngine"]);
   });
@@ -119,7 +133,7 @@ describe("filterEngines", () => {
   });
 });
 
-describe("groupEngines", () => {
+describe("groupEngines（组序 + 组内按后端 order 排序）", () => {
   it("按 翻译执行 / 分析与元数据 / 后处理与校对 分组，空组不输出", () => {
     const groups = groupEngines(API_LIST);
     expect(groups.map((g) => g.id)).toEqual(["translate", "analysis", "postprocess"]);
@@ -133,7 +147,7 @@ describe("groupEngines", () => {
     expect(flat.length).toBe(API_LIST.length);
   });
 
-  it("组内为面向使用的聚类顺序（作品级分析 → 术语表 → 文件级 → 批次级）", () => {
+  it("组内按后端 order 升序（下发顺序乱序时也按 order 归位）", () => {
     const groups = groupEngines(API_LIST);
     const analysis = groups.find((g) => g.id === "analysis")!;
     expect(analysis.items.map((t) => t.name)).toEqual([
@@ -145,17 +159,29 @@ describe("groupEngines", () => {
       "ForPlotRouteMap",
       "ForBatchMetaData",
     ]);
+    const postprocess = groups.find((g) => g.id === "postprocess")!;
+    expect(postprocess.items[0].name).toBe("ForImproveTranslation");
+    expect(postprocess.items[1].name).toBe("ForFixRound");
   });
 
-  it("未登记引擎归入末尾的「其它」组", () => {
-    const groups = groupEngines([...API_LIST, opt("ForFutureEngine")]);
-    expect(groups.map((g) => g.id)).toEqual([
-      "translate",
-      "analysis",
-      "postprocess",
-      "other",
+  it("缺 order 的引擎追加在所属组末尾，保持下发顺序", () => {
+    const list = [
+      opt("ForLaterEngine", "后注册的引擎", { label: "后注册", group: "postprocess" }),
+      ...API_LIST,
+    ];
+    const groups = groupEngines(list);
+    const postprocess = groups.find((g) => g.id === "postprocess")!;
+    expect(postprocess.items[postprocess.items.length - 1].name).toBe("ForLaterEngine");
+  });
+
+  it("group 未知/缺失的引擎归入末尾的「其它」组", () => {
+    const groups = groupEngines([
+      ...API_LIST,
+      opt("ForFutureEngine", "未来引擎"),
+      opt("ForWeirdGroup", "未知分组", { group: "somerow" }),
     ]);
-    expect(groups[3].items.map((t) => t.name)).toEqual(["ForFutureEngine"]);
+    expect(groups.map((g) => g.id)).toEqual(["translate", "analysis", "postprocess", "other"]);
+    expect(groups[3].items.map((t) => t.name)).toEqual(["ForFutureEngine", "ForWeirdGroup"]);
     expect(groups[3].label).toBe("其它");
   });
 
@@ -166,17 +192,10 @@ describe("groupEngines", () => {
   });
 });
 
-describe("后端清单覆盖", () => {
-  it("每个后端引擎都有中文短名与短说明", () => {
+describe("ENGINE_HINTS（前端仅存本地表）", () => {
+  it("镜像 fixture 的每个引擎都有短说明（真实覆盖由根目录 py 测试锁定）", () => {
     for (const name of API_NAMES) {
-      expect(ENGINE_LABELS[name], `${name} 缺少中文短名`).toBeTruthy();
       expect(ENGINE_HINTS[name], `${name} 缺少短说明`).toBeTruthy();
-    }
-  });
-
-  it("每个后端引擎都能落到具体分组（不落 other）", () => {
-    for (const name of API_NAMES) {
-      expect(engineGroup(name), `${name} 未登记分组`).not.toBe("other");
     }
   });
 });

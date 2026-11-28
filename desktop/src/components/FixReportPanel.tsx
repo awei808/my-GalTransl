@@ -16,6 +16,7 @@ import type {
   FixReportEntry,
   FixReportFileGroup,
   FixReportResponse,
+  TranslatorOption,
 } from "../lib/api/types";
 
 /** 问题类型 chip 文案截断上限（problems 含"类型：细节"，细节可能较长） */
@@ -35,7 +36,11 @@ function formatTime(iso: string): string {
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export function FixReportPanel(props: { report: FixReportResponse | null }) {
+export function FixReportPanel(props: {
+  report: FixReportResponse | null;
+  /** 后端清单（含 label 展示元数据）；缺省时后端 chip 回退显示引擎名 */
+  translators?: TranslatorOption[];
+}) {
   // 已展开的文件集合（默认折叠，点击文件行右侧图标展开；内联读取以启用细粒度追踪）
   const [expandedFiles, setExpandedFiles] = createSignal<Set<string>>(new Set());
   function toggleFile(filename: string) {
@@ -48,6 +53,12 @@ export function FixReportPanel(props: { report: FixReportResponse | null }) {
   }
 
   const groups = (): FixReportFileGroup[] => props.report?.files ?? [];
+
+  /** 修复报告的 backend 只有引擎名：清单内查短名，查不到（旧报告/清单未载）回退引擎名 */
+  const backendLabel = (name: string) => {
+    const t = props.translators?.find((x) => x.name === name);
+    return t ? engineShortName(t) : name;
+  };
 
   function jumpToEntry(entry: FixReportEntry) {
     // 报告的 filename 是流水线内部名（子目录以 -} 连接），cache_path 才是校对页
@@ -132,6 +143,7 @@ export function FixReportPanel(props: { report: FixReportResponse | null }) {
                     <FixReportEntryRow
                       entry={entry}
                       onJump={() => jumpToEntry(entry)}
+                      backendLabel={backendLabel}
                     />
                   )}
                 </For>
@@ -152,7 +164,12 @@ export function FixReportPanel(props: { report: FixReportResponse | null }) {
   );
 }
 
-function FixReportEntryRow(props: { entry: FixReportEntry; onJump: () => void }) {
+function FixReportEntryRow(props: {
+  entry: FixReportEntry;
+  onJump: () => void;
+  /** 引擎名 → 展示短名（后端 label 单源，清单未含该引擎时回退引擎名） */
+  backendLabel: (name: string) => string;
+}) {
   const problemChips = () =>
     splitProblemNames(props.entry.problems).map((name) =>
       name.length > PROBLEM_CHIP_MAX ? name.slice(0, PROBLEM_CHIP_MAX) + "…" : name,
@@ -171,7 +188,7 @@ function FixReportEntryRow(props: { entry: FixReportEntry; onJump: () => void })
             <span class="fix-report-chip fix-report-chip--main">已覆盖主译文</span>
           </Show>
           <Show when={props.entry.backend}>
-            <span class="fix-report-chip">{engineShortName(props.entry.backend)}</span>
+            <span class="fix-report-chip">{props.backendLabel(props.entry.backend)}</span>
           </Show>
           <Show when={props.entry.speaker}>
             <span class="fix-report-chip">{props.entry.speaker}</span>

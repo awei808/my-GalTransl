@@ -42,7 +42,7 @@ from GalTransl.Dictionary import parse_dict_line
 from GalTransl.DefaultProjectConfig import DEFAULT_PROJECT_CONFIG_YAML
 from GalTransl.Frontend.pipeline_stages import to_payload as pipeline_stages_payload
 from GalTransl.known_projects import record_known_project
-from GalTransl.UtilityEngines import UTILITY_ENGINES
+from GalTransl.UtilityEngines import HIDDEN_TRANSLATORS
 from GalTransl.backend_security import safe_under_project
 from GalTransl.mcp_heartbeat import read_heartbeat
 from GalTransl.server_runtime import (
@@ -95,6 +95,28 @@ def _sanitize_log_field(value: str, max_len: int = 64) -> str:
     return value.translate(_LOG_STRIP_TABLE).strip()[:max_len]
 
 
+def _build_translators_payload() -> list[dict[str, Any]]:
+    """构造 /api/translators 载荷（tests/test_engine_display_consistency.py 直接校验本函数）。
+
+    隐藏 HIDDEN_TRANSLATORS（CLI 专用引擎）；label/group/order 展示元数据为
+    {name, description} 的向后兼容增量，仅在该引擎于 TRANSLATOR_SUPPORTED 中
+    定义了对应字段时下发（旧前端忽略未知字段；旧后端缺字段时新前端按回退口径处理）。
+    """
+    payload: list[dict[str, Any]] = []
+    for name, description in TRANSLATOR_SUPPORTED.items():
+        if name in HIDDEN_TRANSLATORS:
+            continue
+        item: dict[str, Any] = {
+            "name": name,
+            "description": description.get("zh-cn") or next(iter(description.values())),
+        }
+        for key in ("label", "group", "order"):
+            if key in description:
+                item[key] = description[key]
+        payload.append(item)
+    return payload
+
+
 def do_get(handler: Any, registry: JobRegistry) -> None:
     parsed = urlparse(handler.path)
     path = parsed.path
@@ -138,22 +160,7 @@ def do_get(handler: Any, registry: JobRegistry) -> None:
         )
         return
     if path == "/api/translators":
-        _hidden_translators = {
-            "show-plugs",
-            "dump-name",
-            "rebuildr",
-            "rebuilda",
-            *UTILITY_ENGINES,
-        }
-        translators = [
-            {
-                "name": name,
-                "description": description.get("zh-cn") or next(iter(description.values())),
-            }
-            for name, description in TRANSLATOR_SUPPORTED.items()
-            if name not in _hidden_translators
-        ]
-        handler._send_json({"translators": translators})
+        handler._send_json({"translators": _build_translators_payload()})
         return
     if path == "/api/jobs":
         handler._send_json({"jobs": registry.list_jobs()})

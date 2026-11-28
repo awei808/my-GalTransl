@@ -14,6 +14,10 @@ from GalTransl import LOGGER, INPUT_FOLDERNAME
 # 工具引擎名集合：Runner 据此短路分派，server /api/translators 据此隐藏
 UTILITY_ENGINES = ("recheck", "check-batch-size", "build-output")
 
+# 仅 CLI 可用、/api/translators 不下发的引擎清单（唯一真源，服务端与一致性测试共用）：
+# 工具引擎 + 缓存重建/人名导出/插件列表等终端专用流程
+HIDDEN_TRANSLATORS = ("show-plugs", "dump-name", "rebuildr", "rebuilda", *UTILITY_ENGINES)
+
 
 def is_utility_engine(translator: str) -> bool:
     """判断是否为工具引擎（不进入翻译流水线、不调用模型）。"""

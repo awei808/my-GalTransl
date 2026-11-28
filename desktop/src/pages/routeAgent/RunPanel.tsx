@@ -1,16 +1,18 @@
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { decodeProjectDir } from "../../lib/api/client";
-import { fetchJob, fetchProjectLogs, stopProjectTranslation, submitJob } from "../../lib/api";
+import { fetchJob, fetchProjectLogs, fetchTranslators, stopProjectTranslation, submitJob } from "../../lib/api";
 import { getActiveConfigFileName } from "../../stores/appStore";
 import { loadRouteAgentPlan, saveRouteAgentPlan } from "../../lib/api/preferences";
 import { getErrorMessage } from "../../lib/errors";
 import { confirm } from "../../stores/confirmStore";
 import { toast } from "../../stores/toastStore";
+import type { TranslatorOption } from "../../lib/api/types";
 import {
   buildJobExtras,
   defaultConfig,
   INJECTION_TOGGLES,
   INSTRUCTIONS,
+  instructionLabel,
   type InstructionConfig,
   type ToggleValue,
 } from "./plan";
@@ -26,11 +28,30 @@ export function RunPanel(props: { projectId: string; selectedFiles: string[] }) 
   const [jobStatus, setJobStatus] = createSignal("");
   const [lines, setLines] = createSignal<string[]>([]);
   const [submitting, setSubmitting] = createSignal(false);
+  // 指令展示名的数据源（/api/translators 的 label，后端单源）：拉取失败保持空清单，
+  // instructionLabel 回退显示引擎名，不阻断执行终端其余功能
+  const [translators, setTranslators] = createSignal<TranslatorOption[]>([]);
   let terminalRef: HTMLDivElement | undefined;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   let disposed = false;
 
   const cfg = (): InstructionConfig => configs()[selectedId()] ?? defaultConfig();
+
+  // 指令展示名走后端 label：挂载后拉取一次，失败/空清单不重试（下次进入页面再取）；
+  // 用非响应式标志保证 effect 无响应式依赖、仅执行一次，避免空清单返回时循环重拉
+  let translatorsFetched = false;
+  createEffect(() => {
+    if (translatorsFetched) return;
+    translatorsFetched = true;
+    fetchTranslators()
+      .then((list) => {
+        // 卸载后到达的响应不写 signal（与轮询的 disposed 守卫同口径）
+        if (!disposed) setTranslators(list);
+      })
+      .catch(() => {
+        // 静默失败：指令标签回退显示引擎名
+      });
+  });
 
   // 按项目持久化执行配置（便利性缓存）
   createEffect(
@@ -63,6 +84,7 @@ export function RunPanel(props: { projectId: string; selectedFiles: string[] }) 
       return;
     }
     const inst = INSTRUCTIONS.find((i) => i.id === selectedId())!;
+    const instLabel = instructionLabel(inst.id, translators());
     let extras: { file_filter?: string[]; config_overrides?: Record<string, unknown> };
     try {
       const built = buildJobExtras(selectedId(), cfg(), props.selectedFiles);
@@ -83,7 +105,7 @@ export function RunPanel(props: { projectId: string; selectedFiles: string[] }) 
         : "";
     const result = await confirm.show({
       title: "执行确认",
-      message: `将在${scopeDesc}上执行「${inst.label}」${overrideDesc}。`,
+      message: `将在${scopeDesc}上执行「${instLabel}」${overrideDesc}。`,
       tone: "info",
       confirmText: "执行",
     });
@@ -101,8 +123,8 @@ export function RunPanel(props: { projectId: string; selectedFiles: string[] }) 
       ...extras,
     })
       .then((job) => {
-        toast.success(`「${inst.label}」任务已提交`);
-        setLines([`── ${new Date().toLocaleTimeString()} 提交「${inst.label}」（${scopeDesc}）──`]);
+        toast.success(`「${instLabel}」任务已提交`);
+        setLines([`── ${new Date().toLocaleTimeString()} 提交「${instLabel}」（${scopeDesc}）──`]);
         setJobId(job.job_id);
         setJobStatus("pending");
       })
@@ -179,7 +201,9 @@ export function RunPanel(props: { projectId: string; selectedFiles: string[] }) 
             value={selectedId()}
             onChange={(e) => setSelectedId(e.currentTarget.value)}
           >
-            <For each={INSTRUCTIONS}>{(inst) => <option value={inst.id}>{inst.label}</option>}</For>
+            <For each={INSTRUCTIONS}>
+              {(inst) => <option value={inst.id}>{instructionLabel(inst.id, translators())}</option>}
+            </For>
           </select>
           <span class="run-desc">{INSTRUCTIONS.find((i) => i.id === selectedId())?.description}</span>
         </div>

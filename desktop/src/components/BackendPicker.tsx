@@ -53,13 +53,11 @@ export function BackendPicker(props: {
   /** 尚未拿到清单（首帧/切换项目时）：短暂状态，不按失败态渲染，避免闪一下禁用样式 */
   const listLoading = () => !props.loadFailed && props.translators.length === 0;
 
+  /** 当前选中项的完整选项（含 label 展示元数据）；清单未含该值时为 undefined */
+  const currentOption = () => props.translators.find((t) => t.name === props.value);
+
   const currentHint = () =>
-    props.value
-      ? engineTitle(
-          props.value,
-          props.translators.find((t) => t.name === props.value)?.description ?? ""
-        )
-      : "";
+    props.value ? engineTitle(props.value, currentOption()?.description ?? "") : "";
 
   const triggerTitle = () =>
     listMissing()
@@ -169,7 +167,7 @@ export function BackendPicker(props: {
             : listLoading()
               ? "加载中…"
               : props.value
-                ? engineShortName(props.value)
+                ? engineShortName(currentOption() ?? { name: props.value })
                 : "选择后端"}
         </span>
         {/* 清单不可用时不显示引擎名，避免「未加载」与旧选中值并存的误读 */}
@@ -224,7 +222,7 @@ export function BackendPicker(props: {
                         onClick={() => select(it.t.name)}
                       >
                         <div class="backend-option__head">
-                          <span class="backend-option__name">{engineShortName(it.t.name)}</span>
+                          <span class="backend-option__name">{engineShortName(it.t)}</span>
                           <span class="backend-option__engine">{it.t.name}</span>
                           <Show when={it.t.name === props.value}>
                             <span class="backend-option__check" aria-label="当前选中">

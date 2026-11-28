@@ -11,6 +11,12 @@ export type JobStatus = "pending" | "running" | "completed" | "failed" | "cancel
 export type TranslatorOption = {
   description: string;
   name: string;
+  /** 中文短名（后端单源）；旧后端/缓存载荷缺失或空白时回退引擎名 */
+  label?: string;
+  /** 分组标识（translate/analysis/postprocess/other）；缺失或未知值归「其它」组 */
+  group?: string;
+  /** 组内顺序号；缺失时排在所属组末尾（保持后端下发顺序） */
+  order?: number;
 };
 
 /** 模型可用性检测结果（POST /api/projects/:id/check-model 返回） */

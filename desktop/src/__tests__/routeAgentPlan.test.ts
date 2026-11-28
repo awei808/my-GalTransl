@@ -11,12 +11,37 @@ import {
   buildJobExtras,
   buildOverrides,
   defaultConfig,
+  instructionLabel,
   type InstructionConfig,
 } from "../pages/routeAgent/plan";
+import type { TranslatorOption } from "../lib/api/types";
 
 function cfg(patch: Partial<InstructionConfig> = {}): InstructionConfig {
   return { ...defaultConfig(), ...patch };
 }
+
+describe("instructionLabel（指令展示名：后端 label 单源）", () => {
+  const translators: TranslatorOption[] = [
+    { name: "ForGal-json-translate", description: "", label: "翻译执行", group: "translate", order: 1 },
+    { name: "ForSemCheck", description: "", label: "语义检测", group: "postprocess", order: 5 },
+    { name: "ForFutureEngine", description: "" },
+  ];
+
+  it("清单内有 label 的引擎用后端短名（与控制台后端下拉同一叫法）", () => {
+    expect(instructionLabel("ForGal-json-translate", translators)).toBe("翻译执行");
+    expect(instructionLabel("ForSemCheck", translators)).toBe("语义检测");
+  });
+
+  it("清单未收录 / 清单为空时回退引擎名", () => {
+    expect(instructionLabel("ForPlotRouteMap", translators)).toBe("ForPlotRouteMap");
+    expect(instructionLabel("ForSemCheck", [])).toBe("ForSemCheck");
+  });
+
+  it("label 空白（旧后端载荷）时回退引擎名", () => {
+    const stale: TranslatorOption[] = [{ name: "ForSemCheck", description: "", label: "  " }];
+    expect(instructionLabel("ForSemCheck", stale)).toBe("ForSemCheck");
+  });
+});
 
 describe("buildFileFilter", () => {
   it("selected 模式取 Agent 所选文件", () => {

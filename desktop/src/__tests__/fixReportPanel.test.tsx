@@ -9,7 +9,14 @@ import { fireEvent, render } from "@solidjs/testing-library";
 
 import { FixReportPanel } from "../components/FixReportPanel";
 import { appState, setAppState } from "../stores/appStore";
-import type { FixReportResponse } from "../lib/api/types";
+import type { FixReportResponse, TranslatorOption } from "../lib/api/types";
+
+// 后端清单 fixture：修复报告的后端 chip 用 label 显示引擎短名（/api/translators 下发，后端单源）
+const TRANSLATORS: TranslatorOption[] = [
+  { name: "ForImproveTranslation", description: "", label: "译文改进", group: "postprocess", order: 0 },
+  { name: "ForFixRound", description: "", label: "统一修复", group: "postprocess", order: 1 },
+  { name: "ForBRStation", description: "", label: "换行修复", group: "postprocess", order: 2 },
+];
 
 const REPORT: FixReportResponse = {
   project_dir: "D:/proj",
@@ -86,31 +93,31 @@ describe("FixReportPanel", () => {
   beforeEach(normalizeAppState);
 
   it("report 为空或无数据显示空态占位（exists=false 不得误报任务未结束）", () => {
-    const { container } = render(() => <FixReportPanel report={null} />);
+    const { container } = render(() => <FixReportPanel report={null} translators={TRANSLATORS} />);
     expect(container.textContent).toContain("暂无修复/改进记录");
     expect(container.textContent).not.toContain("任务尚未结束");
     expect(container.querySelector(".problem-stats")).toBeNull();
     // exists=false（后端重启且无报告文件）与 exists=true 但本次无修复，口径区分
     const noData: FixReportResponse = { ...REPORT, exists: false, total: 0 };
-    const { container: c2 } = render(() => <FixReportPanel report={noData} />);
+    const { container: c2 } = render(() => <FixReportPanel report={noData} translators={TRANSLATORS} />);
     expect(c2.textContent).toContain("暂无修复/改进记录");
     expect(c2.textContent).not.toContain("任务尚未结束");
   });
 
   it("任务未结束（finished_at 为空）提示报告待生成", () => {
     const running: FixReportResponse = { ...REPORT, total: 0, finished_at: "" };
-    const { container } = render(() => <FixReportPanel report={running} />);
+    const { container } = render(() => <FixReportPanel report={running} translators={TRANSLATORS} />);
     expect(container.textContent).toContain("任务尚未结束");
   });
 
   it("任务已结束但无修复（total=0）显示本次无记录", () => {
     const empty: FixReportResponse = { ...REPORT, total: 0, finished_at: "2026-11-07T06:01:00Z" };
-    const { container } = render(() => <FixReportPanel report={empty} />);
+    const { container } = render(() => <FixReportPanel report={empty} translators={TRANSLATORS} />);
     expect(container.textContent).toContain("本次任务暂无修复/改进记录");
   });
 
   it("统计条显示总条数、文件数与完成时间；文件分组默认折叠", () => {
-    const { container } = render(() => <FixReportPanel report={REPORT} />);
+    const { container } = render(() => <FixReportPanel report={REPORT} translators={TRANSLATORS} />);
     expect(container.textContent).toContain("共修复 3 条");
     expect(container.textContent).toContain("涉及 2 个文件");
     expect(container.textContent).toContain("完成于");
@@ -123,7 +130,7 @@ describe("FixReportPanel", () => {
   });
 
   it("展开文件后渲染条目明细：旧→新、写入位置与问题类型 chips", () => {
-    const { container } = render(() => <FixReportPanel report={REPORT} />);
+    const { container } = render(() => <FixReportPanel report={REPORT} translators={TRANSLATORS} />);
     fireEvent.click(container.querySelector(".problem-toggle")!);
     const entries = [...container.querySelectorAll(".problem-entry")];
     expect(entries).toHaveLength(2);
@@ -132,17 +139,24 @@ describe("FixReportPanel", () => {
     expect(first).toContain("旧译文一");
     expect(first).toContain("新译文一");
     expect(first).toContain("已覆盖主译文"); // writes_main=true
-    expect(first).toContain("统一修复"); // engineLabel("ForFixRound")
+    expect(first).toContain("统一修复"); // 后端 label（translators 单源）
     expect(first).toContain("残留日文：です");
     expect(first).toContain("爱丽丝");
     const second = entries[1].textContent!;
     expect(second).toContain("写入备选译文"); // writes_main=false
-    expect(second).toContain("译文改进"); // engineLabel("ForImproveTranslation")
+    expect(second).toContain("译文改进"); // 后端 label（translators 单源）
     expect(second).not.toContain("已覆盖主译文");
   });
 
-  it("truncated 分组显示截断提示；再次点击收起后条目隐藏", () => {
+  it("未传 translators（清单未载）时后端 chip 回退显示引擎名", () => {
     const { container } = render(() => <FixReportPanel report={REPORT} />);
+    fireEvent.click(container.querySelector(".problem-toggle")!);
+    expect(container.textContent).toContain("ForFixRound");
+    expect(container.textContent).toContain("ForImproveTranslation");
+  });
+
+  it("truncated 分组显示截断提示；再次点击收起后条目隐藏", () => {
+    const { container } = render(() => <FixReportPanel report={REPORT} translators={TRANSLATORS} />);
     const toggles = container.querySelectorAll(".problem-toggle");
     fireEvent.click(toggles[1]);
     expect(container.textContent).toContain("仅显示前 1 条（共 1 条）");
@@ -154,7 +168,7 @@ describe("FixReportPanel", () => {
   });
 
   it("点击条目跳校对页：用 cache_path 打开文件并展开文件侧栏", () => {
-    const { container } = render(() => <FixReportPanel report={REPORT} />);
+    const { container } = render(() => <FixReportPanel report={REPORT} translators={TRANSLATORS} />);
     const toggles = container.querySelectorAll(".problem-toggle");
     fireEvent.click(toggles[0]);
     fireEvent.click(toggles[1]);
@@ -197,7 +211,7 @@ describe("FixReportPanel", () => {
         },
       ],
     };
-    const { container } = render(() => <FixReportPanel report={legacy} />);
+    const { container } = render(() => <FixReportPanel report={legacy} translators={TRANSLATORS} />);
     fireEvent.click(container.querySelector(".problem-toggle")!);
     fireEvent.click(container.querySelector(".problem-entry")!);
     expect(appState.activeView).toBe("review");

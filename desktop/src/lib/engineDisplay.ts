@@ -1,15 +1,17 @@
 /**
- * engineDisplay — 翻译后端（引擎）在选择器中的展示元数据与派生逻辑。
+ * engineDisplay — 翻译后端（引擎）在选择器中的展示派生逻辑。
  *
  * 值的口径不变：选项 value 始终是引擎名（`/api/translators` 返回的 name），
- * 本模块只补「中文短名 / 简短说明 / 分组 / 组内顺序」这些纯展示信息，
- * 供翻译控制台的后端下拉渲染与过滤使用。
+ * 提交任务与模型检测不受展示信息影响。
  *
- * 后端清单的唯一真源仍是 `GalTransl/__init__.py` 的 TRANSLATOR_SUPPORTED
- * （经 `/api/translators` 下发）。未收录的引擎不会消失也不会报错：
- * 短名回退为引擎名、说明回退为后端给的长描述、分组归入「其它」。
- * 新增引擎时同步本文件的 ENGINE_LABELS / ENGINE_HINTS / ENGINE_GROUPS / ENGINE_ORDER，
- * 否则该引擎会显示在后处理组之后的「其它」组里（可用但不好找）。
+ * 展示元数据的唯一真源在后端 `GalTransl/__init__.py` 的 TRANSLATOR_SUPPORTED，
+ * 经 `/api/translators` 下发 `label`（中文短名）/`group`（分组）/`order`（组内顺序），
+ * 本模块只做派生（分组渲染/过滤/未收录回退）：短名回退引擎名、说明回退后端长描述、
+ * 分组归「其它」，旧后端或缓存载荷缺字段时不崩。
+ * 本文件仅保留两块前端本地数据：
+ * - ENGINE_GROUP_LABELS / ENGINE_GROUP_ORDER：四个分组的显示名与先后（纯 UI 概念）；
+ * - ENGINE_HINTS：单行短说明（约 26 个汉字内，超出由 CSS 省略号收尾）。
+ * 新增引擎时只需在后端补元数据；ENGINE_HINTS 未补条目时回退长描述（仍可用）。
  */
 import type { TranslatorOption } from "./api/types";
 
@@ -29,32 +31,6 @@ export const ENGINE_GROUP_ORDER: EngineGroupId[] = [
   "postprocess",
   "other",
 ];
-
-/** 中文短名：与「取最好效果」的流程位置对应，面向零基础用户 */
-export const ENGINE_LABELS: Record<string, string> = {
-  "ForGal-full-pipeline": "完整流水线",
-  "ForGal-json-translate": "翻译执行",
-  ForGlobalPrompt: "全局分析",
-  ForRouteAnalysis: "路线分析",
-  ForGlobalAnalysis: "全局分析汇总",
-  GenDic: "术语表生成",
-  ForFileMetaData: "文件元数据",
-  ForPlotRouteMap: "剧情路线图",
-  ForBatchMetaData: "批次划分",
-  ForImproveTranslation: "译文改进",
-  ForFixRound: "统一修复",
-  ForBRStation: "换行修复",
-  ForJPResidue: "残留日文修复",
-  ForBanWordFix: "禁用词修复",
-  ForSemCheck: "语义检测",
-  ForSemCheckAgain: "语义复核",
-  ForToneCheck: "色彩检测",
-  ForToneCheckAgain: "色彩复核",
-  ForVerboseCheck: "冗长检测",
-  ForVerboseCheckAgain: "冗长复核",
-  ForFluencyCheck: "通顺检测",
-  ForFluencyCheckAgain: "通顺复核",
-};
 
 /**
  * 单行短说明：宽度只够一行，控制在约 26 个汉字内，超出由 CSS 省略号收尾，
@@ -85,78 +61,10 @@ export const ENGINE_HINTS: Record<string, string> = {
   ForFluencyCheckAgain: "复核中文不顺标记，剔除误报",
 };
 
-/** 引擎 → 分组（未登记归 other） */
-const ENGINE_GROUPS: Record<string, EngineGroupId> = {
-  "ForGal-full-pipeline": "translate",
-  "ForGal-json-translate": "translate",
-  ForGlobalPrompt: "analysis",
-  ForRouteAnalysis: "analysis",
-  ForGlobalAnalysis: "analysis",
-  GenDic: "analysis",
-  ForFileMetaData: "analysis",
-  ForPlotRouteMap: "analysis",
-  ForBatchMetaData: "analysis",
-  ForImproveTranslation: "postprocess",
-  ForFixRound: "postprocess",
-  ForBRStation: "postprocess",
-  ForJPResidue: "postprocess",
-  ForBanWordFix: "postprocess",
-  ForSemCheck: "postprocess",
-  ForSemCheckAgain: "postprocess",
-  ForToneCheck: "postprocess",
-  ForToneCheckAgain: "postprocess",
-  ForVerboseCheck: "postprocess",
-  ForVerboseCheckAgain: "postprocess",
-  ForFluencyCheck: "postprocess",
-  ForFluencyCheckAgain: "postprocess",
-};
-
-/**
- * 组内顺序：面向使用的聚类顺序（作品级分析 → 术语表 → 文件级 → 批次级），
- * 不是流水线执行顺序（后者见 GalTransl/Frontend/pipeline_stages.py，其阶段序为
- * 术语表 → 文件元数据 → 路线图 → 全局分析 → 批次 → 翻译）。
- *
- * 「完整流水线」刻意排在首位：它与后端 `/api/translators` 下发列表的首项一致，
- * 而控制台在无选中值时取列表首项作为默认（ensureBackendSelection），
- * 因此默认后端与改动前保持同一引擎。
- */
-const ENGINE_ORDER: Record<EngineGroupId, string[]> = {
-  translate: ["ForGal-full-pipeline", "ForGal-json-translate"],
-  analysis: [
-    "ForGlobalPrompt",
-    "ForRouteAnalysis",
-    "ForGlobalAnalysis",
-    "GenDic",
-    "ForFileMetaData",
-    "ForPlotRouteMap",
-    "ForBatchMetaData",
-  ],
-  postprocess: [
-    "ForImproveTranslation",
-    "ForFixRound",
-    "ForBRStation",
-    "ForJPResidue",
-    "ForBanWordFix",
-    "ForSemCheck",
-    "ForSemCheckAgain",
-    "ForToneCheck",
-    "ForToneCheckAgain",
-    "ForVerboseCheck",
-    "ForVerboseCheckAgain",
-    "ForFluencyCheck",
-    "ForFluencyCheckAgain",
-  ],
-  other: [],
-};
-
-/** 中文短名；未登记返回空串（调用方据此回退到引擎名） */
-export function engineLabel(name: string): string {
-  return ENGINE_LABELS[name] ?? "";
-}
-
-/** 触发框与选项里显示的短名，未登记回退引擎名 */
-export function engineShortName(name: string): string {
-  return engineLabel(name) || name;
+/** 中文短名：后端 label 优先（trim 后非空才采用），缺失/空白回退引擎名 */
+export function engineShortName(t: Pick<TranslatorOption, "name" | "label">): string {
+  const label = (t.label ?? "").trim();
+  return label || t.name;
 }
 
 /** 单行短说明；未登记回退后端长描述（可见部分由 CSS 省略，完整内容在 title） */
@@ -173,9 +81,13 @@ export function engineTitle(name: string, description = ""): string {
   return [name, hint === description ? "" : hint, description].filter(Boolean).join("\n");
 }
 
-/** 引擎所属分组，未登记归 other */
-export function engineGroup(name: string): EngineGroupId {
-  return ENGINE_GROUPS[name] ?? "other";
+/** 引擎所属分组：group 缺失或非已知标识（旧后端/未知分组）归 other */
+export function engineGroup(t: Pick<TranslatorOption, "group">): EngineGroupId {
+  const group = t.group;
+  if (group === "translate" || group === "analysis" || group === "postprocess" || group === "other") {
+    return group;
+  }
+  return "other";
 }
 
 /**
@@ -188,7 +100,7 @@ export function filterEngines(list: TranslatorOption[], query: string): Translat
   return list.filter((t) => {
     const haystack = [
       t.name,
-      engineLabel(t.name),
+      t.label ?? "",
       engineHint(t.name, t.description),
       t.description,
     ]
@@ -206,24 +118,27 @@ export type EngineGroup = {
 
 /**
  * 分组 + 组内排序，供下拉直接渲染。
- * 只输出非空分组；未登记在 ENGINE_ORDER 的引擎追加在所属组末尾，保持后端下发顺序。
+ * 组内按后端下发的 order 升序；缺 order 的追加在所属组末尾，保持下发顺序。
+ * 只输出非空分组；group 缺失/未知的引擎归入末尾的「其它」组。
  */
 export function groupEngines(list: TranslatorOption[]): EngineGroup[] {
   const apiIndex = new Map(list.map((t, i) => [t.name, i]));
   const buckets = new Map<EngineGroupId, TranslatorOption[]>();
   for (const id of ENGINE_GROUP_ORDER) buckets.set(id, []);
-  for (const t of list) buckets.get(engineGroup(t.name))!.push(t);
+  for (const t of list) buckets.get(engineGroup(t))!.push(t);
 
   const groups: EngineGroup[] = [];
   for (const id of ENGINE_GROUP_ORDER) {
     const items = buckets.get(id)!;
     if (items.length === 0) continue;
-    const order = ENGINE_ORDER[id];
-    const rank = (name: string) => {
-      const i = order.indexOf(name);
-      return i >= 0 ? i : order.length + (apiIndex.get(name) ?? 0);
+    const rank = (t: TranslatorOption) => {
+      const order = t.order;
+      return typeof order === "number" && Number.isFinite(order) ? order : Number.MAX_SAFE_INTEGER;
     };
-    items.sort((a, b) => rank(a.name) - rank(b.name));
+    items.sort(
+      (a, b) =>
+        rank(a) - rank(b) || (apiIndex.get(a.name) ?? 0) - (apiIndex.get(b.name) ?? 0)
+    );
     groups.push({ id, label: ENGINE_GROUP_LABELS[id], items });
   }
   return groups;

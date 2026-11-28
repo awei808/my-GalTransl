@@ -16,12 +16,15 @@ beforeAll(() => {
   Element.prototype.scrollIntoView = () => {};
 });
 
+// 短名/分组/组内顺序来自 /api/translators 的 label/group/order（后端单源），
+// fixture 按载荷口径携带；ForFutureEngine 不携带以验证未收录回退（短名=引擎名、分组=其它）
 const LIST: TranslatorOption[] = [
-  { name: "ForGal-full-pipeline", description: "完整翻译流水线：自动执行压缩→全局分析→…" },
-  { name: "ForGlobalPrompt", description: "由压缩后全文+游戏信息生成全局剧情概要" },
-  { name: "ForGal-json-translate", description: "翻译后端：翻译Gal时使用，json格式输入" },
-  { name: "ForSemCheck", description: "逐句对照原文与译文，仅将语义极大差异的句子标记" },
-  { name: "ForSemCheckAgain", description: "对已标记为「疑似错误」的句子逐句复核。" },
+  { name: "ForGal-full-pipeline", description: "完整翻译流水线：自动执行压缩→全局分析→…", label: "完整流水线", group: "translate", order: 0 },
+  { name: "ForGlobalPrompt", description: "由压缩后全文+游戏信息生成全局剧情概要", label: "全局分析", group: "analysis", order: 0 },
+  { name: "ForGal-json-translate", description: "翻译后端：翻译Gal时使用，json格式输入", label: "翻译执行", group: "translate", order: 1 },
+  { name: "ForFixRound", description: "统一问题修复：按所选问题类型组合修复译文", label: "统一修复", group: "postprocess", order: 1 },
+  { name: "ForSemCheck", description: "逐句对照原文与译文，仅将语义极大差异的句子标记", label: "语义检测", group: "postprocess", order: 5 },
+  { name: "ForSemCheckAgain", description: "对已标记为「疑似错误」的句子逐句复核。", label: "语义复核", group: "postprocess", order: 6 },
   { name: "ForFutureEngine", description: "尚未登记短名的未来后端" },
 ];
 

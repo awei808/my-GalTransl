@@ -1,33 +1,45 @@
 /**
  * 路线图工作台执行计划的纯逻辑：指令/注入开关定义与提交载荷构造。
  * 与 UI 解耦，便于单测（buildJobExtras 的映射口径是任务提交正确性的核心）。
+ *
+ * 指令展示名不在此硬编码：统一引用 /api/translators 下发的 label（见 instructionLabel），
+ * 与翻译控制台后端下拉共用同一份叫法，清单缺失/未收录时回退引擎名。
  */
+import type { TranslatorOption } from "../../lib/api/types";
+import { engineShortName } from "../../lib/engineDisplay";
 
 export type FilesMode = "selected" | "all" | "custom";
 export type ToggleValue = "default" | "on" | "off";
 
 export interface InstructionDef {
+  /** 引擎 ID（提交 /api/jobs 的 translator） */
   id: string;
-  label: string;
+  /** 指令短说明（工作台语义补充，与后端长描述互补） */
   description: string;
 }
 
 /** 工作台可执行的翻译流程后端（指令 -> 引擎 ID） */
 export const INSTRUCTIONS: InstructionDef[] = [
-  { id: "ForGal-json-translate", label: "翻译", description: "主翻译后端（多轮/单轮对话）" },
-  { id: "ForGal-full-pipeline", label: "完整流水线", description: "按需自动串联 0-7 各阶段" },
-  { id: "ForFileMetaData", label: "文件元数据", description: "生成 pass1 文件级元数据" },
-  { id: "ForBatchMetaData", label: "批次划分", description: "生成 pass2 批次级元数据" },
-  { id: "ForGlobalPrompt", label: "全局分析", description: "生成全局游戏分析" },
-  { id: "ForPlotRouteMap", label: "重生成路线图", description: "基于文件元数据重新生成剧情路线图（始终全项目，忽略文件范围）" },
-  { id: "ForImproveTranslation", label: "译文改进", description: "为可改进句生成备选译文" },
-  { id: "ForBRStation", label: "换行修复", description: "为换行异常句生成备选译文" },
-  { id: "ForJPResidue", label: "残留修复", description: "为残留日文句生成备选译文" },
-  { id: "ForBanWordFix", label: "用词修复", description: "为用词不当句生成备选译文" },
-  { id: "ForSemCheck", label: "语义复核", description: "标记疑似语义错误" },
-  { id: "ForSemCheckAgain", label: "二次复核", description: "复核疑似错误并剔除误报" },
-  { id: "ForFixRound", label: "统一修复", description: "按 gpt.afterTranslation 的 fix 条目组合修复" },
+  { id: "ForGal-json-translate", description: "主翻译后端（多轮/单轮对话）" },
+  { id: "ForGal-full-pipeline", description: "按需自动串联 0-7 各阶段" },
+  { id: "ForFileMetaData", description: "生成 pass1 文件级元数据" },
+  { id: "ForBatchMetaData", description: "生成 pass2 批次级元数据" },
+  { id: "ForGlobalPrompt", description: "生成全局游戏分析" },
+  { id: "ForPlotRouteMap", description: "基于文件元数据重新生成剧情路线图（始终全项目，忽略文件范围）" },
+  { id: "ForImproveTranslation", description: "为可改进句生成备选译文" },
+  { id: "ForBRStation", description: "为换行异常句生成备选译文" },
+  { id: "ForJPResidue", description: "为残留日文句生成备选译文" },
+  { id: "ForBanWordFix", description: "为用词不当句生成备选译文" },
+  { id: "ForSemCheck", description: "标记疑似语义错误" },
+  { id: "ForSemCheckAgain", description: "复核疑似错误并剔除误报" },
+  { id: "ForFixRound", description: "按 gpt.afterTranslation 的 fix 条目组合修复" },
 ];
+
+/** 指令展示名：/api/translators 的 label 单源；清单缺失/未收录/label 空白时回退引擎名 */
+export function instructionLabel(id: string, translators: TranslatorOption[]): string {
+  const t = translators.find((x) => x.name === id);
+  return engineShortName({ name: id, label: t?.label });
+}
 
 /** 注入开关 -> 配置键映射（「跟随项目配置」时不写入 config_overrides） */
 export const INJECTION_TOGGLES: { key: string; label: string }[] = [

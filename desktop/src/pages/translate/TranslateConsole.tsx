@@ -1097,7 +1097,7 @@ export function TranslateConsole() {
               {/* 修复报告：本次任务修复/改进明细，按文件分组（数据来自 /fix-report 端点） */}
               <Match when={panelTab() === "fixreport"}>
                 <div class="panel-content panel-content--scroll">
-                  <FixReportPanel report={fixReport()} />
+                  <FixReportPanel report={fixReport()} translators={translators()} />
                 </div>
               </Match>
             </Switch>
