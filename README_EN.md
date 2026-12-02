@@ -14,6 +14,27 @@
 
 * **About This Project**: my-GalTransl is a version iteratively developed by an individual using AI (vibecoding). **But please don't worry too much about code quality** — the current code still contains some messy layers and unreconstructed duplicate code, which will be gradually cleaned up and refactored after features are complete. The current stage prioritizes usability and fast iteration.
 
+## Project Motivation and an Honest Assessment
+
+The original motivation of this project is to explore **how to translate Galgames better and improve translation quality**. To that end, several modules were added on top of the upstream project: AI-generated plot route maps and metadata, AI polishing, and AI correction. That said, these features are, by and large, only a **simple imitation of the agent mode for translation**. The genuinely useful and innovative parts are the new problem-detection items, skip-check flags, prompt rewriting, dictionary updates, and similar features. None of these changes are guaranteed to be positive improvements — they are simply things I personally felt could be improved, so judge their usefulness by actual results.
+
+## Recommended Workflow and Capability Boundary
+
+**Current recommended translation workflow**
+
+1. Use an agent to unpack the game resources and obtain the script text.
+2. Use this translator (or an agent) to extract metadata, translate, proofread, and polish.
+3. Inject a Chinese font into the game program, then write the translation back or rewrite the executable so the game can read the translated text and the Chinese font.
+
+**Four kinds of text that usually need localization in a game**
+
+1. Text hardcoded inside the program.
+2. Script text.
+3. Text baked into images.
+4. Player-visible data-table text.
+
+Some games may not have player-visible data-table text or hardcoded program text. **This translator only handles the localization of script text**; for the other three kinds, using an agent is recommended.
+
 ## Security Risk Notice
 &ensp;&ensp;&ensp;&ensp;This project is a personal refactored version that reuses parts of the original project's implementation. The following known security risks exist; please be aware before use:
 
@@ -27,18 +48,18 @@
 1. **Fully refactored frontend**: The desktop app is rewritten with Tauri 2 + SolidJS, with a drastically different UI style from the original and re-divided interface.
 2. **More pipelines and richer prompts**: More stages are added to the translation pipeline, and more information and rules (e.g. global analysis, file-level metadata, plot route map, **all stages can be skipped and cache files manually edited**) are injected into the prompts to pursue better translation quality.
 3. **Multi-turn conversation translation backend**: Instead of the original single-turn conversation style, multi-turn conversations are used to obtain more comprehensive context and produce better translations.
-4. **AI post-translation improvement**: After the translation pipeline completes, multiple post-processing engines can be run in order via the `gpt.afterTranslation` ordered array: translation improvement (improve), line-break fixing (brfix), Japanese-residue fixing (jpfix), forbidden-word fixing (banfix), semantic detection (semcheck), and second-round confirmation of hit sentences (semcheckagain).
+4. **AI post-translation improvement**: After the translation pipeline completes, post-processing engines run in order via the `gpt.afterTranslation` ordered array. The **default chain** is **unified problem fixing (`fix`) → semantic detection (`semcheck`) → word-color consistency check (`tonecheck`)**. Thirteen engines are available: `improve`, `brfix`, `jpfix`, `banfix`, `semcheck`, `semcheckagain`, `tonecheck`, `tonecheckagain`, `verbosecheck`, `verbosecheckagain`, `fluencycheck`, `fluencycheckagain`, and `fix` (an object entry `{fix: {types: [...], injectProblem}}`). The `again` review rounds pair with their detection engines and are off by default.
 5. **New problem detection items and skip-check**: On top of the original problem detection, new items are added: **long sentence missing line break**, **abnormal line break position**, **attributive/adverbial overlong**, **H-scene inappropriate wording**, **suspected error** (AI semantic detection), etc.; translations can also be marked with a skip-detection flag so they are no longer recorded as problems.
 6. **Different detection thresholds and handling for H/non-H intervals**: H scenes (H intervals marked in the batch metadata) and non-H scenes use differentiated strategies in detection and translation — **long-sentence-missing-line-break** uses an H-scene-specific sentence length threshold (`avgSentenceLengthThresholdH`, default 24, vs 17 for non-H scenes); **inappropriate wording** detection hits the H word-list inside H scenes and the forbidden-word list outside them; the **GPT dictionary is split into H/non-H libraries** and injected into translation prompts by scene, so H vocabulary does not pollute normal plot translation.
 7. **Alternative translation feature**: Let AI evaluate and output improvable translations, or provide AI-fixed alternative translations for specific problem items; users can freely switch between the alternative and current translation on the proofreading page.
 8. **New project wizard with more settings**: In the new-project wizard, you can set the game's external information, plot outline and plot structure type, and toggle whether each pipeline stage runs.
 9. **Auto-save**: Dictionaries, cache metadata files and config files auto-save on focus loss; the translation editing view does not support auto-save due to its complexity and the need for undo.
 10. **Cache structure change**: To adapt to multi-pipeline translation (global analysis → file-level metadata → translation execution and other stages), the translation cache structure has been adjusted as necessary and is incompatible with old translation projects.
-11. **Translation project path**: Newly created translation projects can only be located in the application's own directory; old projects are not subject to this restriction.
+11. **Translation project path**: Newly created translation projects are located in the application's own directory by default, but you can enable "custom location" in the new-project wizard to choose any existing parent directory on disk; old projects are not subject to this restriction.
 12. **Known unfixed issues**: Some UI issues such as occasional duplicate popups in the translation console and file progress display bugs in individual cases are **not yet fully fixed**; undo/redo (including cross-file) and project-switch state residue issues have been largely resolved.
 13. **Galgame localization only**: Focused on the Galgame text translation scenario; the original project's general file features such as epub and subtitles **cannot work properly**.
-14. **Focus on LLMs, partially compatible with local small models**: Fully adapted and optimized for cloud LLMs (GPT-4/Claude/Deepseek and other OpenAI-compatible interfaces); local small models compatible with the OpenAI format can also be connected and used.
-15. **CLI not adapted**: The refactoring mainly revolves around the desktop app; the command-line version (CLI) **has not been adapted and may not work properly**.
+14. **Focus on LLMs, with OpenAI-compatible local models supported**: Fully adapted and optimized for cloud LLMs (GPT-4/Claude/Deepseek and other OpenAI-compatible interfaces); local small models that provide an OpenAI-compatible interface can also be connected.
+15. **CLI adapted**: The command-line version (CLI) has been adapted for the core translation pipeline, supporting automatic detection of `config.inc.yaml` / `config.yaml`. The desktop app remains the primary way to use the tool; the CLI is for advanced users/developers, and interface features (proofreading, dictionary editing, etc.) are desktop-only.
 16. **Other minor changes**: JSON uniformly uses `\n` line breaks (instead of `\r\n`), dictionaries uniformly use PSV format, etc.
 
   * Features:
@@ -56,6 +77,8 @@
 <b>❗❗When publishing translations made with this tool without full manual proofreading/polishing, please clearly label them as "GPT translation/AI translation patch", not "personal translation" or "AI localization".</b>
 
 ## Recent Updates
+* 2026.12: Updated v0.7.0 official release (promoted from the earlier pre-release) — added **low-code pipeline customization** (`internals.pipeline.steps`, add/remove stages and post-processing backends in order), **Chinese fluency detection** (`fluencycheck`/`fluencycheckagain`, rule pre-filter + AI judgment + veto-style review), and expanded external Agent presets (four Agent packages: MCP/Skill/dsh preset/plain preset). The local n-gram register detection was not enabled because it failed human gold-standard evaluation; its residual implementation, tests and tools were commented out; version unified to 0.7.0.
+* 2026.11: Updated v0.6.1 — the program **no longer bundles an Agent**; capabilities are exposed over **MCP** (**23 tools**: 15 read-only lookups + 8 restricted writes). The official external Agent is [DeepSeek Harness (dsh)](agents/dsh-preset/README.md), shipped with a ready-to-install preset package. Write tools enforce a **path allowlist** and the 4 content-writing tools additionally enforce a **hard H gate**.
 * 2026.11: the dsh preset is split in two — **GalTransl Coder** (translator + programmer: generic file read/write and may proactively suggest program changes) and **GalTransl 翻译助手** (translator only, no unsolicited program advice, no file/shell/web tools); subagents in both run serially by convention (at most one per turn, end the turn and await its result)
 * 2026.10: Updated v0.6.0 — the program **no longer bundles an Agent**; capabilities are instead exposed over **MCP** (**23 tools**: 15 read-only lookups + 8 restricted writes, including project dictionary gpt/pre/post read/write, cache-entry skip-check/alt-swap/translation-field updates, and the fix/improve report). The official external Agent is [DeepSeek Harness (dsh)](agents/dsh-preset/README.md), shipped with a ready-to-install preset package. Write tools enforce a **path allowlist** (non-project directories are rejected); the 4 content-writing tools (plot route / metadata / project dictionary / cache-entry translation fields) additionally enforce a **hard H gate** (cache-entry skip-check/alt-swap are not gated). The built-in lightweight agent inside the plot-route workbench was removed (the workbench view itself is kept; it was **introduced in 0.5.4**)
 * 2026.9: Updated v0.5.4, plot-route workbench (visual viewing + launching translation over a file subset); global analysis reworked into **per-route sharded aggregation** (parallel, with shard reuse), falling back to full-text analysis
@@ -73,9 +96,11 @@
 * 2023.6: v1 initial release
 
 ## Navigation
+* [Project Motivation and an Honest Assessment](#project-motivation-and-an-honest-assessment): The project's purpose and an objective evaluation of the added features
+* [Recommended Workflow and Capability Boundary](#recommended-workflow-and-capability-boundary): The recommended translation workflow, the four kinds of text in a game, and what this tool covers
 * [Environment Preparation](#environment-preparation): Installing environment and software
 * [Getting Started Tutorial](#getting-started-tutorial): Full process introduction on making a machine-translated patch. **If you only want to know how to use this tool, jump directly to section 2.2 of Chapter 2**
-* [Configuration and Engine Settings](#configuration-and-engine-settings): Introduction to translation backend (OpenAI-compatible interface / SakuraLLM) configuration
+* [Configuration and Engine Settings](#configuration-and-engine-settings): Introduction to translation backend (OpenAI-compatible interface) configuration
 * [GalTransl Core Features](#galtransl-core-features): GPT dictionary, cache, ordinary dictionary, problem finding, etc.
 * **MCP & external Agent**: [MCP Integration Guide](docx/MCP接入指南.md) (Chinese; 23 tools, capability boundaries and setup), [dsh preset package](agents/dsh-preset/README.md) (one-step install for the official external Agent)
 
@@ -176,7 +201,7 @@ The extracted json file can be opened with EmEditor, and generally looks like th
 4. **Common Settings**: File plugin, text plugin, concurrent file count, sentences per translation, target language, translation rules
 5. **Extract Names**: Automatically extract the name table from the source files when the project is opened
 
-&ensp;&ensp;&ensp;&ensp;**② Configure Translation Backend**: On the "Backend Configuration" page, pre-configure multiple profiles in advance (`OpenAI-Compatible` type supports multiple tokens, endpoint, modelName; `SakuraLLM` type supports multiple endpoints), and set one as "Default". Select directly when translating, no need to manually edit YAML.
+&ensp;&ensp;&ensp;&ensp;**② Configure Translation Backend**: On the "Backend Configuration" page, pre-configure multiple `OpenAI-Compatible` profiles in advance (supporting multiple tokens, endpoint, modelName, stream), and set one as "Default". Select directly when translating, no need to manually edit YAML.
 
 &ensp;&ensp;&ensp;&ensp;**③ Set Dictionaries**: On the "Dictionary Management" page, configure four types of dictionaries: **Pre-processing (pre-translation)**, **GPT Dictionary**, **Post-processing (post-translation)**, **Name Replacement** (at minimum, configure the name dictionary and GPT dictionary).
 
@@ -391,18 +416,18 @@ A typical translation cache sample:
     },
 ```
 Explanation of each field:
-* Basic parameters:
+* Basic parameters (current field names are `pre_src`/`post_src`/`pre_dst`/`proofread_dst`; the old names `pre_jp`/`post_jp`/`pre_zh`/`proofread_zh` are kept as compatible aliases):
 `index` — serial number
 `name` — character name
-`pre_jp` — original Japanese (`pre_src` compatible alias)
-`post_jp` — processed Japanese (`post_src`). Generally, post_jp = pre_jp with dialogue box removed + pre-translation dictionary replacement. You can add your own processing here if you code.
-`pre_zh` — original Chinese (`pre_dst` compatible alias)
-`proofread_zh` — proofread Chinese (`proofread_dst`)
-(no `post_zh`; `post_zh` is in the result folder)
+`pre_src` — original Japanese (old name `pre_jp`)
+`post_src` — processed Japanese (old name `post_jp`). Generally, post_src = pre_src with dialogue box removed + pre-translation dictionary replacement. You can add your own processing here if you code.
+`pre_dst` — original Chinese (old name `pre_zh`)
+`proofread_dst` — proofread Chinese (old name `proofread_zh`)
+(no `post_dst`; `post_dst` is in the result folder)
 `trans_by` — translation engine/translator
 `proofread_by` — proofreading engine/proofreader
 `problem` — stored problems. See Automatic Error Finding below.
-`post_zh_preview` — for previewing `gt_output`, but **modifying it will not apply to output**; modify `pre_zh`/`proofread_zh`
+`post_dst_preview` — for previewing `gt_output` (old name `post_zh_preview`), but **modifying it will not apply to output**; modify `pre_dst`/`proofread_dst`
 
 * **Recommended to use the desktop app to fix the cache**: In the "Proofreading" page, directly open the cache file and modify translations sentence by sentence, supporting undo/redo, problem filtering, alternative translation swap and "Save and re-check problems". After fixing, click "Build Output" to generate a new result JSON.
 
@@ -431,27 +456,32 @@ The error finding system is enabled in each project's `config.yaml`. The default
 ```yaml
 # Automatic problem analysis config, add # before - to disable
 problemAnalyze:
-  problemList: # Problem checklist
+  problemList: # Enabled problem checklist (defaults)
     - 词频过高 # Repeated more than 20 times
-    - 标点错漏 # Punctuation added or missing
     - 残留日文 # Japanese hiragana/katakana remaining
-    - 丢失换行 # Missing line breaks, usually fine; combined with the long-sentence-missing-line-break check to ensure actual reading experience
     - 多加换行 # More line breaks than original, may cause screen overflow
     - 比日文长 # 1.3x longer than Japanese
     - 字典使用 # Not following GPT dictionary requirements
-    - 语言不通 # Suspected not translated to target language; when translating to Chinese, checks for non-GBK characters
-    - 缺控制符 # Detects lost ruby or other control characters in translation
-    - 独白男他 # "他" appears in monologue (no name), excluding "其他/他们/他人/他乡/他国/他日/他山"
-    #- 引入英文 # Originally no English, translation introduced English
+    - 语言不通 # Suspected not translated to target language; checks for non-GBK characters
+    - 单句过长 # Average sentence length exceeds the threshold, suspected missing line break
+    - 换行位置异常 # Line break not following Chinese punctuation/space/Tab/emoji
+    - 频繁换行 # Too many short clauses for the effective character count (experimental, may false-positive)
+    - 疑似错误 # AI semantic detection (mistranslation/omission/line-merging), flagged by ForSemCheck via suspected_error
+    - 词语色彩不一致 # AI word-color check, flagged by ForToneCheck via tone_issue
+    - 节奏单一 # Two adjacent equal-length lines >14 chars, heuristic, may false-positive
+    - 节奏冗长 # AI verbosity detection, flagged by ForVerboseCheck via verbose_issue (add manually)
+    - 中文不顺 # AI fluency detection, flagged by ForFluencyCheck via fluency_issue (add manually)
+    #- 标点错漏 # Punctuation added or missing
+    #- 丢失换行 # Missing inline line break, usually fine
+    #- 缺控制符 # Detects lost ruby or other control characters
+    #- 独白男他 # "他" appears in monologue (no name)
+    #- 引入英文 # Translation introduced English
     #- 比日文长严格 # Strict check, cannot be longer than Japanese
-    #- 长句丢失换行 # Average sentence length exceeds the configured threshold, suspected missing line break
-    #- 换行位置异常 # Line break not following a Chinese punctuation mark (comma/period etc.)
-    - 疑似错误 # AI semantic detection: extreme semantic divergence (mistranslation/omission/line-merging), flagged by ForSemCheck via suspected_error
-  avgSentenceLengthThreshold: 17 # Sentence length threshold for "long sentence missing line break", default 17, suggested 15~25
+  avgSentenceLengthThreshold: 17 # Sentence-length threshold for "single sentence too long", default 17, suggested 15~25
   avgSentenceLengthThresholdH: 24 # H-scene specific threshold, default 24, suggested 20~30
 ```
 
-Currently supports finding the above problems. Some items are commented out with #, you can uncomment to enable, or add # to disable the corresponding problem search. There are also **attributive/adverbial overlong** (detects overlong modifiers like "XX的" and "在XX") and **inappropriate wording** (H-scene vs non-H-scene flagged by forbidden-word/word-list hits) checks that can be enabled via configuration.
+**节奏冗长** (verbosity) and **中文不顺** (fluency) are not in the default list for upgraded projects: add them to the checklist manually and also enable `verbosecheck` / `fluencycheck` in `gpt.afterTranslation` to get AI flags. Default-commented items (punctuation, missing line break, control characters, monologue pronoun, English introduction, strict length) can be uncommented to enable. The older attributive/adverbial-overlong and H/non-H inappropriate-wording checks have been replaced by the system above.
 
 After finding problems, they are stored in the translation cache. See the Translation Cache section. In the desktop app, you can use the **Problem Detection** sidebar in the "Proofreading" page to batch view all problems, and fix them by modifying the cache.
 
@@ -461,10 +491,11 @@ After finding problems, they are stored in the translation cache. See the Transl
 
 ## Configuration and Engine Settings
 
-The desktop app manages translation backend configuration through the graphical interface (the "Backend Configuration" page), no manual YAML editing required. Two types of configuration profiles are supported:
+The desktop app manages translation backend configuration through the graphical interface (the "Backend Configuration" page), no manual YAML editing required. Only one type of profile is supported:
 
-* **OpenAI-Compatible**: General OpenAI-compatible interface, can configure multiple tokens, each token contains `endpoint`, `modelName`, `stream` and other parameters, adapting to DeepSeek, OpenRouter, SiliconFlow and other forwarding services.
-* **SakuraLLM**: Local/remote Sakura model, can configure multiple endpoints.
+* **OpenAI-Compatible**: General OpenAI-compatible interface, can configure multiple tokens, each token contains `endpoint`, `modelName`, `stream` and other parameters, adapting to DeepSeek, OpenRouter, SiliconFlow and other forwarding services, as well as local small models that provide an OpenAI-compatible interface.
+
+The project no longer keeps a Sakura-specific interface; the `SakuraLLM` section in old projects is read only for historical compatibility.
 
 You can set a profile as "Default", and select it directly in the "Translation Console" when translating. Project-level configuration can be modified in the "Project Configuration" page.
 
