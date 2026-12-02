@@ -49,25 +49,26 @@ from GalTransl.Frontend.llm_prepost import (
 )
 
 
-def _log_ngram_fluency_crosscheck(file_path: str, trans_list: list) -> None:
-    """n-gram 语域检测与 AI 通顺检测的交叉印证统计（两者解耦，双开时互补）。
-
-    每文件在 find_problems 重检后统计两类标记的覆盖与重合：共同命中=双证据
-    高置信；仅 n-gram 命中=AI 未见但语域偏离（建议抽查）。仅在 N-gram 侧有
-    标记时输出——单开 fluencycheck 或 N-gram 零命中时打空统计是纯噪声
-    （N-gram 侧的命中/跳过已由 ForNgramCheck 自身汇总日志覆盖）。
-    """
-    ngram = sum(1 for t in trans_list if getattr(t, "ngram_issue", ""))
-    if ngram == 0:
-        return
-    fluency = sum(1 for t in trans_list if getattr(t, "fluency_issue", ""))
-    both = sum(
-        1 for t in trans_list if getattr(t, "fluency_issue", "") and getattr(t, "ngram_issue", "")
-    )
-    LOGGER.info(
-        "[后处理] 交叉印证 %s：AI 通顺标记 %d 句，N-gram 语域标记 %d 句，共同命中 %d 句，仅 N-gram 命中 %d 句（建议抽查）",
-        os.path.basename(file_path), fluency, ngram, both, ngram - both,
-    )
+# 【0.8.0 下线】n-gram 语域检测已整体注释，交叉印证统计随之下线（本函数无生产调用点）。
+# def _log_ngram_fluency_crosscheck(file_path: str, trans_list: list) -> None:
+#     """n-gram 语域检测与 AI 通顺检测的交叉印证统计（两者解耦，双开时互补）。
+#
+#     每文件在 find_problems 重检后统计两类标记的覆盖与重合：共同命中=双证据
+#     高置信；仅 n-gram 命中=AI 未见但语域偏离（建议抽查）。仅在 N-gram 侧有
+#     标记时输出——单开 fluencycheck 或 N-gram 零命中时打空统计是纯噪声
+#     （N-gram 侧的命中/跳过已由 ForNgramCheck 自身汇总日志覆盖）。
+#     """
+#     ngram = sum(1 for t in trans_list if getattr(t, "ngram_issue", ""))
+#     if ngram == 0:
+#         return
+#     fluency = sum(1 for t in trans_list if getattr(t, "fluency_issue", ""))
+#     both = sum(
+#         1 for t in trans_list if getattr(t, "fluency_issue", "") and getattr(t, "ngram_issue", "")
+#     )
+#     LOGGER.info(
+#         "[后处理] 交叉印证 %s：AI 通顺标记 %d 句，N-gram 语域标记 %d 句，共同命中 %d 句，仅 N-gram 命中 %d 句（建议抽查）",
+#         os.path.basename(file_path), fluency, ngram, both, ngram - both,
+#     )
 
 
 async def doLLMTranslSingleChunk(
